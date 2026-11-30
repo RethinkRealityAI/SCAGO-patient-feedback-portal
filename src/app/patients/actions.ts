@@ -33,10 +33,11 @@ import {
 } from '@/lib/city-to-region';
 import { ontarioHospitals } from '@/lib/hospital-names';
 import { ontarioCities } from '@/lib/location-data';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { suggestRegion, postalPrefix, slugify, type RegionContext, type RegionSuggestion } from '@/lib/patients/region-suggest';
 import { toCsv } from '@/lib/patients/csv';
 import { isPlaceholderDob, toDateInput } from '@/lib/patients/dates';
+import type { ImportRow } from '@/lib/patients/import';
 import { normalizeName, nameSimilarity, findDuplicates, splitName, type DuplicateMatch } from '@/lib/patients/name-utils';
 import { FORM_REQUESTS_COLLECTION, FORM_REQUEST_TTL_DAYS, isConsentForm, newRequestToken, recordFromDoc, type FormRequestRecord } from '@/lib/patients/form-requests';
 import { sendFormRequestEmail } from '@/lib/patients/form-request-email';
@@ -2263,5 +2264,171 @@ export async function cancelFormRequest(patientId: string, requestId: string): P
         return { success: true };
     } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : 'Failed' };
+    }
+}
+
+// --- Spreadsheet import ---
+
+export interface ImportPreviewRow {
+    rowNumber: number;
+    duplicates: Array<DuplicateMatch & { hospital: string }>;
+    /** Earlier row in this same file that looks like the same person. */
+    sameAsRow?: number;
+    region: RegionSuggestion;
+}
+
+const MAX_IMPORT_ROWS = 2000;
+
+/** Check each row against the directory (and the rest of the file) before anything is saved. */
+export async function previewImport(rows: ImportRow[]): Promise<{ success: boolean; data: ImportPreviewRow[]; error?: string }> {
+    try {
+        const user = await getCurrentUser();
+        if (rows.length > MAX_IMPORT_ROWS) return { success: false, data: [], error: `Import up to ${MAX_IMPORT_ROWS} rows at a time.` };
+        const firestore = getAdminFirestore();
+        const [patients, ctx] = await Promise.all([loadAccessiblePatients(user), loadRegionContext(firestore)]);
+        const existing = patients.map(p => ({ id: p.id as string, fullName: p.fullName, dateOfBirth: p.dateOfBirth, email: p.contactInfo?.email, phone: p.contactInfo?.phone, mrn: p.mrn }));
+        const hospitalById = new Map(patients.map(p => [p.id as string, p.hospital]));
+        const seen: Array<{ id: string; fullName: string; dateOfBirth?: string; email?: string; phone?: string; mrn?: string }> = [];
+        const data = rows.map((r) => {
+            const person = { fullName: r.fullName, dateOfBirth: r.dateOfBirth, email: r.email, phone: r.phone, mrn: r.mrn };
+            const duplicates = r.fullName ? findDuplicates(person, existing, 3).map(d => ({ ...d, hospital: hospitalById.get(d.id) || '' })) : [];
+            const inFile = r.fullName ? findDuplicates(person, seen, 1).find(d => d.strength === 'exact') : undefined;
+            seen.push({ id: String(r.rowNumber), ...person });
+            return {
+                rowNumber: r.rowNumber,
+                duplicates,
+                sameAsRow: inFile ? Number(inFile.id) : undefined,
+                region: suggestRegion({ city: r.city, postalCode: r.postalCode, hospital: r.hospital, address: r.address }, ctx),
+            };
+        });
+        return { success: true, data };
+    } catch (error) {
+        return { success: false, data: [], error: error instanceof Error ? error.message : 'Could not check the file' };
+    }
+}
+
+export interface ImportDecision {
+    row: ImportRow;
+    /** create = new record; update = fill blanks on an existing record; skip. */
+    action: 'create' | 'update' | 'skip';
+    existingId?: string;
+}
+
+/**
+ * Save an import. New people get their region from their city / postal code
+ * (or wait for an admin); a parent or guardian column becomes a linked
+ * caregiver contact. "Update" only fills fields that are blank today.
+ */
+export async function commitImport(decisions: ImportDecision[]): Promise<{ success: boolean; created: number; updated: number; skipped: number; batchId?: string; error?: string }> {
+    try {
+        const user = await getCurrentUser();
+        if (decisions.length > MAX_IMPORT_ROWS) return { success: false, created: 0, updated: 0, skipped: 0, error: `Import up to ${MAX_IMPORT_ROWS} rows at a time.` };
+        const firestore = getAdminFirestore();
+        const ctx = await loadRegionContext(firestore);
+        const batchId = `import_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+        let created = 0;
+        let updated = 0;
+        let skipped = 0;
+        const touched: string[] = [];
+        let batch = firestore.batch();
+        let ops = 0;
+        const flush = async () => { if (ops) { await batch.commit(); batch = firestore.batch(); ops = 0; } };
+        const text = (v: unknown, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+        for (const d of decisions) {
+            const r = d.row;
+            const fullName = normalizeName(text(r.fullName, 200));
+            if (d.action === 'skip' || !fullName) { skipped += 1; continue; }
+            const dob = r.dateOfBirth && /^\d{4}-\d{2}-\d{2}$/.test(r.dateOfBirth) ? new Date(`${r.dateOfBirth}T12:00:00`) : undefined;
+            const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(r.email)) ? text(r.email).toLowerCase() : '';
+            const address = [text(r.address), text(r.city), text(r.postalCode, 10).toUpperCase()].filter(Boolean).join(', ');
+
+            if (d.action === 'update' && d.existingId) {
+                const existing = await assertPatientAccess(d.existingId, user).catch(() => null);
+                if (!existing) { skipped += 1; continue; }
+                const contact = { ...(existing.contactInfo || {}) } as Record<string, string>;
+                const patch: Record<string, unknown> = {};
+                if (!contact.email && email) contact.email = email;
+                if (!contact.phone && text(r.phone)) contact.phone = text(r.phone, 40);
+                if (!contact.address && address) contact.address = address;
+                patch.contactInfo = contact;
+                if ((!existing.dateOfBirth || isPlaceholderDob(existing.dateOfBirth, Boolean(existing.sourceSubmissionId))) && dob) patch.dateOfBirth = dob;
+                if (!existing.mrn && text(r.mrn)) patch.mrn = text(r.mrn, 60);
+                if (!existing.intakeCity && text(r.city)) patch.intakeCity = text(r.city, 80);
+                if (!existing.postalPrefix && postalPrefix(r.postalCode)) patch.postalPrefix = postalPrefix(r.postalCode);
+                batch.update(firestore.collection(PATIENTS_COLLECTION).doc(d.existingId), { ...patch, updatedAt: FieldValue.serverTimestamp(), updatedBy: user.email });
+                ops += 1; updated += 1; touched.push(d.existingId);
+            } else {
+                const region = resolveRegionFields({ city: r.city, postalCode: r.postalCode, hospital: r.hospital, address: r.address }, ctx, user);
+                const { suggestion: _s, ...regionFields } = region;
+                const ref = firestore.collection(PATIENTS_COLLECTION).doc();
+                const base = stripUndefined({
+                    recordType: 'patient',
+                    fullName,
+                    dateOfBirth: dob,
+                    hospital: text(r.hospital, 200) || 'To be confirmed',
+                    mrn: text(r.mrn, 60) || undefined,
+                    diagnosis: text(r.diagnosis, 120) || 'Sickle Cell Disease',
+                    contactInfo: { email, phone: text(r.phone, 40), address },
+                    emergencyContacts: [],
+                    preferredCommunication: email ? 'email' : 'call',
+                    consentStatus: r.consentOnFile ? 'on_file' : 'not_obtained',
+                    caseStatus: 'active',
+                    needs: [],
+                    alerts: [],
+                    notes: text(r.notes, 2000) || undefined,
+                    intakeCity: text(r.city, 80) || undefined,
+                    postalPrefix: postalPrefix(r.postalCode) || undefined,
+                    ...regionFields,
+                    importBatchId: batchId,
+                    createdAt: FieldValue.serverTimestamp(),
+                    updatedAt: FieldValue.serverTimestamp(),
+                    createdBy: user.email,
+                    createdByUid: user.uid,
+                } as Record<string, unknown>);
+                const rels: PatientRelationship[] = [];
+                const g = r.guardian;
+                if (g && normalizeName(text(g.fullName, 200))) {
+                    const relType = (RELATIONSHIP_TYPES as readonly string[]).includes(g.relationship) ? g.relationship as RelationshipType : 'parent';
+                    const gRef = firestore.collection(PATIENTS_COLLECTION).doc();
+                    const gEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text(g.email)) ? text(g.email).toLowerCase() : '';
+                    batch.set(gRef, stripUndefined({
+                        recordType: 'caregiver',
+                        fullName: normalizeName(text(g.fullName, 200)),
+                        hospital: base.hospital,
+                        contactInfo: { email: gEmail, phone: text(g.phone, 40), address },
+                        emergencyContacts: [],
+                        preferredCommunication: gEmail ? 'email' : 'call',
+                        consentStatus: base.consentStatus,
+                        caseStatus: 'active',
+                        needs: [],
+                        alerts: [],
+                        region: regionFields.region,
+                        regionSource: regionFields.region !== 'Unknown' ? 'household' : undefined,
+                        regionNeedsReview: regionFields.regionNeedsReview,
+                        relationships: [{ patientId: ref.id, type: INVERSE_RELATIONSHIP[relType] }],
+                        importBatchId: batchId,
+                        createdAt: FieldValue.serverTimestamp(),
+                        updatedAt: FieldValue.serverTimestamp(),
+                        createdBy: user.email,
+                        createdByUid: user.uid,
+                    } as Record<string, unknown>));
+                    ops += 1;
+                    rels.push({ patientId: gRef.id, type: relType });
+                    // A child's contact details are usually the parent's.
+                    if (!email && !text(r.phone)) base.contactInfo = { email: gEmail, phone: text(g.phone, 40), address };
+                }
+                if (rels.length) base.relationships = rels;
+                batch.set(ref, base);
+                ops += 1; created += 1; touched.push(ref.id);
+            }
+            if (ops >= 400) await flush();
+        }
+        await flush();
+        await logPatientAudit(user, 'patient.import', { patientIds: touched.slice(0, 500), count: touched.length, meta: { batchId, created, updated, skipped } });
+        revalidatePath('/patients');
+        return { success: true, created, updated, skipped, batchId };
+    } catch (error) {
+        return { success: false, created: 0, updated: 0, skipped: 0, error: error instanceof Error ? error.message : 'Import failed' };
     }
 }

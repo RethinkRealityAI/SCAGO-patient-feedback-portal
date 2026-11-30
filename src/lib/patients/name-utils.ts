@@ -22,19 +22,19 @@ function capitalizePart(part: string): string {
  * - trims and collapses spaces, drops stray punctuation at the ends
  * - "Doe, Jane" -> "Jane Doe"
  * - ALL CAPS / all lower -> Title Case (O'Brien, Smith-Jones, McDonald);
- *   names that already mix case are left as the person wrote them.
+ *   words that already mix case are left as the person wrote them.
  */
 export function normalizeName(raw: string | null | undefined): string {
     if (!raw) return '';
     let name = raw.replace(/\s+/g, ' ').trim().replace(/^[^\p{L}]+|[^\p{L}.)]+$/gu, '');
     const comma = name.match(/^([^,]+),\s*([^,]+)$/);
     if (comma) name = `${comma[2].trim()} ${comma[1].trim()}`;
-    const letters = name.replace(/[^\p{L}]/gu, '');
-    const isUniformCase = letters === letters.toUpperCase() || letters === letters.toLowerCase();
-    if (!isUniformCase) return name;
     return name
         .split(' ')
         .map((word, i) => {
+            // A word that already mixes case (DeShawn, MacArthur) is kept as written.
+            const letters = word.replace(/[^\p{L}]/gu, '');
+            if (letters !== letters.toUpperCase() && letters !== letters.toLowerCase()) return word;
             if (i > 0 && PARTICLES.has(word.toLowerCase())) return word.toLowerCase();
             return word
                 .split(/([-'’])/)
