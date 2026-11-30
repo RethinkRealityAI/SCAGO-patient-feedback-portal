@@ -957,6 +957,7 @@ export default function FeedbackForm({
       honeypot: honeypotRef.current?.value || '',
       elapsedMs: Date.now() - formStartedAt.current,
       language: isFrench ? 'fr' : 'en',
+      requestToken: typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('r') || undefined : undefined,
     });
     if (result.error) {
       toast({

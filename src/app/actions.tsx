@@ -186,6 +186,8 @@ export interface SubmissionMeta {
   elapsedMs?: number;
   /** Language the form was completed in, so replies can match it. */
   language?: 'en' | 'fr';
+  /** Token from a "Send a form" link (`?r=`), which links the response to a patient profile. */
+  requestToken?: string;
 }
 
 // Per connection, per form. Generous for real people (who submit once) while
@@ -329,6 +331,11 @@ export async function submitFeedback(
     }
 
     const docRef = await surveyRef.collection('submissions').add(submissionData);
+
+    if (meta?.requestToken) {
+      const { completeFormRequest } = await import('@/lib/patients/form-requests');
+      await completeFormRequest(meta.requestToken, surveyId, docRef.id, formData);
+    }
 
     // Send webhook notification (await on server to ensure it completes)
     try {

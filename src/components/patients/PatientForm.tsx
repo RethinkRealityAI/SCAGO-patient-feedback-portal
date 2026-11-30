@@ -17,8 +17,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { Info } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { createPatient, updatePatient, checkRegionChangeWarning } from '@/app/patients/actions';
-import { patientSchema, Patient, DEFAULT_REGIONS, CLINIC_TYPES, COMMUNICATION_METHODS, CONSENT_STATUSES, CASE_STATUSES, FREQUENCIES, getRegionDisplayLabel } from '@/types/patient';
+import { patientFormSchema, Patient, DEFAULT_REGIONS, CLINIC_TYPES, COMMUNICATION_METHODS, CONSENT_STATUSES, CASE_STATUSES, FREQUENCIES, getRegionDisplayLabel } from '@/types/patient';
 import { getRegions } from '@/app/admin/user-actions';
+import { toDateInput, fromDateInput, isPlaceholderDob } from '@/lib/patients/dates';
+import { usePatientWorkspace } from '@/components/patients/use-workspace';
+import { RegionBadge } from '@/components/patients/RegionBadge';
 import { ontarioHospitals } from '@/lib/hospital-names';
 import { NeedsSelector } from '@/components/patients/NeedsSelector';
 import { EmergencyContactsForm } from '@/components/patients/EmergencyContactsForm';
@@ -36,17 +39,18 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
     const [pendingRegionValue, setPendingRegionValue] = useState<string | null>(null);
     const [regions, setRegions] = useState<string[]>([]);
     const { toast } = useToast();
+    const { isSuperAdmin } = usePatientWorkspace();
 
     useEffect(() => {
         getRegions().then(setRegions);
     }, []);
 
     const form = useForm<Patient>({
-        resolver: zodResolver(patientSchema),
+        resolver: zodResolver(patientFormSchema),
         defaultValues: {
             fullName: '',
             hospital: '',
-            region: 'GTA',
+            region: 'Unknown',
             diagnosis: '',
             contactInfo: {
                 email: '',
@@ -73,7 +77,7 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
 
             ...patient,
             // Ensure dates are converted to Date objects if they are strings (though type says Date)
-            dateOfBirth: patient?.dateOfBirth ? new Date(patient.dateOfBirth) : undefined,
+            dateOfBirth: patient?.dateOfBirth && !isPlaceholderDob(patient.dateOfBirth, Boolean(patient.sourceSubmissionId)) ? new Date(patient.dateOfBirth) : undefined,
             consentDate: patient?.consentDate ? new Date(patient.consentDate) : undefined,
             referral: patient?.referral ? {
                 ...patient.referral,
@@ -92,7 +96,7 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
             form.reset({
                 fullName: '',
                 hospital: '',
-                region: 'GTA',
+                region: 'Unknown',
                 diagnosis: '',
                 contactInfo: {
                     email: '',
@@ -118,7 +122,7 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                 notes: '',
 
                 ...patient,
-                dateOfBirth: patient?.dateOfBirth ? new Date(patient.dateOfBirth) : undefined,
+                dateOfBirth: patient?.dateOfBirth && !isPlaceholderDob(patient.dateOfBirth, Boolean(patient.sourceSubmissionId)) ? new Date(patient.dateOfBirth) : undefined,
                 consentDate: patient?.consentDate ? new Date(patient.consentDate) : undefined,
                 referral: patient?.referral ? {
                     ...patient.referral,
@@ -232,8 +236,8 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                                             <FormControl>
                                                 <Input
                                                     type="date"
-                                                    value={field.value ? new Date(field.value).toISOString().split('T')[0] : ''}
-                                                    onChange={(e) => field.onChange(e.target.value ? new Date(e.target.value) : undefined)}
+                                                    value={toDateInput(field.value)}
+                                                    onChange={(e) => field.onChange(fromDateInput(e.target.value))}
                                                 />
                                             </FormControl>
                                             <FormMessage />
@@ -311,6 +315,12 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                                                         </Tooltip>
                                                     </TooltipProvider>
                                                 </div>
+                                                {!isSuperAdmin ? (
+                                                    <div className="space-y-1">
+                                                        <div className="flex h-10 items-center"><RegionBadge region={field.value} needsReview={patient?.regionNeedsReview} /></div>
+                                                        <p className="text-xs text-muted-foreground">Set automatically from the city or postal code. An administrator confirms anything unclear.</p>
+                                                    </div>
+                                                ) : (
                                                 <Select onValueChange={handleRegionChange} value={field.value}>
                                                     <FormControl>
                                                         <SelectTrigger>
@@ -325,6 +335,7 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                                                         ))}
                                                     </SelectContent>
                                                 </Select>
+                                                )}
                                                 <FormMessage />
                                             </FormItem>
                                         );
@@ -677,8 +688,8 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                                             <FormControl>
                                                 <Input
                                                     type="date"
-                                                    value={field.value ? new Date(field.value).toISOString().split('T')[0] : ''}
-                                                    onChange={(e) => field.onChange(e.target.value ? new Date(e.target.value) : undefined)}
+                                                    value={toDateInput(field.value)}
+                                                    onChange={(e) => field.onChange(fromDateInput(e.target.value))}
                                                 />
                                             </FormControl>
                                             <FormMessage />
@@ -737,8 +748,8 @@ export function PatientForm({ patient, isOpen, onClose, onSuccess }: PatientForm
                                             <FormControl>
                                                 <Input
                                                     type="date"
-                                                    value={field.value ? new Date(field.value).toISOString().split('T')[0] : ''}
-                                                    onChange={(e) => field.onChange(e.target.value ? new Date(e.target.value) : undefined)}
+                                                    value={toDateInput(field.value)}
+                                                    onChange={(e) => field.onChange(fromDateInput(e.target.value))}
                                                 />
                                             </FormControl>
                                             <FormMessage />

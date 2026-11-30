@@ -1,11 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { format } from 'date-fns';
-import { CalendarIcon, Plus, MessageSquare, CheckCircle2, User, Pencil, Trash2 } from 'lucide-react';
+import { ShieldCheck, X, CalendarIcon, Plus, MessageSquare, CheckCircle2, User, Pencil, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -20,18 +20,60 @@ import { Badge } from '@/components/ui/badge';
 import { addInteraction, updateInteraction, deleteInteraction } from '@/app/patients/actions';
 import { interactionSchema, PatientInteraction, INTERACTION_TYPES, SUPPORT_TYPES } from '@/types/patient';
 import { cn } from '@/lib/utils';
+import { toDateInput, fromDateInput, formatDateOnly } from '@/lib/patients/dates';
+import { privacyHints } from '@/lib/patients/privacy-hints';
+
+const REMINDER_KEY = 'scago.phiReminderHiddenUntil';
+
+function addDays(days: number): Date {
+    const d = new Date();
+    d.setDate(d.getDate() + days);
+    d.setHours(12, 0, 0, 0);
+    return d;
+}
+
+/** Friendly, dismissible note about keeping interaction notes minimal. Never blocks saving. */
+function PrivacyReminder() {
+    const [hidden, setHidden] = useState(true);
+    useEffect(() => {
+        try {
+            const until = Number(window.localStorage.getItem(REMINDER_KEY) || 0);
+            setHidden(until > Date.now());
+        } catch {
+            setHidden(false);
+        }
+    }, []);
+    if (hidden) return null;
+    const hide = () => {
+        setHidden(true);
+        try { window.localStorage.setItem(REMINDER_KEY, String(Date.now() + 14 * 86400000)); } catch { /* private mode */ }
+    };
+    return (
+        <div className="flex items-start gap-3 rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100" role="note">
+            <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
+            <p className="flex-1">
+                <span className="font-medium">Quick reminder:</span> note only what the team needs to follow up, like the support given and next steps.
+                Leave out detailed health information, ID numbers and anything the person would not expect us to write down.
+            </p>
+            <Button type="button" variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={hide} aria-label="Hide this reminder for two weeks"><X className="h-3.5 w-3.5" /></Button>
+        </div>
+    );
+}
 
 interface PatientInteractionsProps {
     patientId: string;
     interactions: PatientInteraction[];
     onUpdate: () => void;
+    /** Open the "Log interaction" dialog straight away (from the directory's Log button). */
+    autoOpen?: boolean;
 }
 
-export function PatientInteractions({ patientId, interactions, onUpdate }: PatientInteractionsProps) {
+export function PatientInteractions({ patientId, interactions, onUpdate, autoOpen }: PatientInteractionsProps) {
     const [isOpen, setIsOpen] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [editingInteraction, setEditingInteraction] = useState<PatientInteraction | null>(null);
     const { toast } = useToast();
+    useEffect(() => { if (autoOpen) setIsOpen(true); }, [autoOpen]);
 
     const form = useForm<PatientInteraction>({
         resolver: zodResolver(interactionSchema),
@@ -67,12 +109,13 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
         form.reset({
             ...interaction,
             date: new Date(interaction.date),
+            followUpDate: interaction.followUpDate ? new Date(interaction.followUpDate) : undefined,
         });
         setIsOpen(true);
     };
 
     const onDelete = async (id: string) => {
-        if (!window.confirm('Are you sure you want to delete this interaction log?')) return;
+        if (!window.confirm('Delete this interaction? This cannot be undone.')) return;
 
         setIsLoading(true);
         try {
@@ -186,8 +229,8 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
                                                     <FormControl>
                                                         <Input
                                                             type="date"
-                                                            value={field.value ? new Date(field.value).toISOString().split('T')[0] : ''}
-                                                            onChange={(e) => field.onChange(e.target.value ? new Date(e.target.value) : undefined)}
+                                                            value={toDateInput(field.value)}
+                                                            onChange={(e) => field.onChange(fromDateInput(e.target.value))}
                                                         />
                                                     </FormControl>
                                                     <FormMessage />
@@ -256,6 +299,26 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
                                                 </FormItem>
                                             )}
                                         />
+
+                                        <FormField
+                                            control={form.control}
+                                            name="followUpDate"
+                                            render={({ field }) => (
+                                                <FormItem>
+                                                    <FormLabel>Follow up on <span className="font-normal text-muted-foreground">(optional)</span></FormLabel>
+                                                    <FormControl>
+                                                        <Input type="date" value={toDateInput(field.value)} onChange={(e) => field.onChange(fromDateInput(e.target.value))} />
+                                                    </FormControl>
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {[['1 week', 7], ['2 weeks', 14], ['1 month', 30]].map(([label, days]) => (
+                                                            <Button key={label} type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => field.onChange(addDays(days as number))}>{label}</Button>
+                                                        ))}
+                                                        {field.value && <Button type="button" variant="ghost" size="sm" className="h-7 text-xs" onClick={() => field.onChange(undefined)}>Clear</Button>}
+                                                    </div>
+                                                    <p className="text-xs text-muted-foreground">Shows in &quot;Follow-ups due&quot; on the directory when the day comes.</p>
+                                                </FormItem>
+                                            )}
+                                        />
                                     </div>
 
                                     {/* Right Column: Support Types */}
@@ -291,13 +354,17 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
                                     render={({ field }) => (
                                         <FormItem>
                                             <FormLabel>Notes *</FormLabel>
+                                            <PrivacyReminder />
                                             <FormControl>
                                                 <Textarea
                                                     {...field}
-                                                    placeholder="Details of the interaction..."
+                                                    placeholder="What support was given and what happens next"
                                                     className="min-h-[100px] bg-background"
                                                 />
                                             </FormControl>
+                                            {privacyHints(field.value || '').map(h => (
+                                                <p key={h.id} className="text-xs text-amber-700 dark:text-amber-300">{h.message}</p>
+                                            ))}
                                             <FormMessage />
                                         </FormItem>
                                     )}
@@ -344,7 +411,7 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
                                                 </div>
                                                 <div className="flex items-start gap-4">
                                                     <span className="text-xs text-muted-foreground pt-1">
-                                                        {date ? format(date, 'PPP') : 'No Date'}
+                                                        {date ? formatDateOnly(date) : 'No date'}
                                                     </span>
                                                     <div className="flex gap-1">
                                                         <Button
@@ -381,6 +448,11 @@ export function PatientInteractions({ patientId, interactions, onUpdate }: Patie
                                             {interaction.outcome && (
                                                 <p className="text-xs text-muted-foreground mt-2 italic flex items-center gap-1">
                                                     <CheckCircle2 className="h-3 w-3" /> Outcome: {interaction.outcome}
+                                                </p>
+                                            )}
+                                            {interaction.followUpDate && (
+                                                <p className="text-xs text-amber-700 dark:text-amber-300 mt-1 flex items-center gap-1">
+                                                    <CalendarIcon className="h-3 w-3" /> Follow up on {formatDateOnly(interaction.followUpDate)}
                                                 </p>
                                             )}
                                             <div className="text-xs text-muted-foreground pt-1 flex items-center gap-1">

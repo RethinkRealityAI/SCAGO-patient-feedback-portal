@@ -11,7 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
-import { uploadDocument, deleteDocument } from '@/app/patients/actions';
+import { uploadDocument, deleteDocument, getDocumentLink } from '@/app/patients/actions';
 import { PatientDocument, DOCUMENT_TYPES } from '@/types/patient';
 
 interface PatientDocumentsProps {
@@ -28,13 +28,27 @@ export function PatientDocuments({ patientId, documents, onUpdate }: PatientDocu
     const [docName, setDocName] = useState('');
     const { toast } = useToast();
 
+    /** Documents open through a link that works for 15 minutes, created when you click. */
+    const openDocument = async (docId: string) => {
+        // Open the tab now (inside the click) so pop-up blockers allow it, then point it at the link.
+        const win = window.open('', '_blank');
+        if (win) win.opener = null;
+        const res = await getDocumentLink(docId);
+        if (res.success) {
+            if (win) win.location.href = res.url; else window.location.href = res.url;
+        } else {
+            win?.close();
+            toast({ title: 'Could not open document', description: res.error, variant: 'destructive' });
+        }
+    };
+
     const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
-            if (file.size > 10 * 1024 * 1024) { // 10MB limit
+            if (file.size > 15 * 1024 * 1024) { // matches the server limit
                 toast({
                     title: 'File too large',
-                    description: 'Maximum file size is 10MB',
+                    description: 'Maximum file size is 15 MB',
                     variant: 'destructive',
                 });
                 return;
@@ -208,14 +222,12 @@ export function PatientDocuments({ patientId, documents, onUpdate }: PatientDocu
                                         {doc.type.replace(/_/g, ' ')}
                                     </TableCell>
                                     <TableCell>
-                                        {format(new Date(doc.uploadedAt), 'MMM d, yyyy')}
+                                        {doc.uploadedAt ? format(new Date(doc.uploadedAt), 'MMM d, yyyy') : '—'}
                                     </TableCell>
                                     <TableCell className="text-right">
                                         <div className="flex justify-end gap-2">
-                                            <Button variant="ghost" size="icon" asChild>
-                                                <a href={doc.url} target="_blank" rel="noopener noreferrer">
-                                                    <Eye className="h-4 w-4" />
-                                                </a>
+                                            <Button variant="ghost" size="icon" onClick={() => doc.id && openDocument(doc.id)} aria-label={`Open ${doc.fileName}`}>
+                                                <Eye className="h-4 w-4" />
                                             </Button>
                                             <Button variant="ghost" size="icon" onClick={() => handleDelete(doc.id!, doc.path)}>
                                                 <Trash2 className="h-4 w-4 text-destructive" />

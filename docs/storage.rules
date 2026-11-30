@@ -82,10 +82,12 @@ service firebase.storage {
       allow write: if (isAuthenticated() && request.resource != null) || (isAdmin() && request.resource == null);
     }
     
-    // Patient Documents - Admin only
+    // Patient Documents - server only.
+    // The portal reads and writes these through the Admin SDK, which checks the
+    // Patient Management permission and the coordinator's regions, and hands
+    // out 15-minute links. No direct browser access (that skipped region checks).
     match /patient-documents/{patientId}/{allPaths=**} {
-      // Only admins can read and write patient documents
-      allow read, write: if isAdmin();
+      allow read, write: if false;
     }
 
     // Survey Submission Attachments - Public upload (anonymous OK), Public read for unguessable URLs
