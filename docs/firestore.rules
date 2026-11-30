@@ -293,6 +293,14 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // Admin MCP (src/app/api/mcp): tokens, OAuth clients/codes, audit log and
+    // change snapshots. Server-only via Admin SDK; no browser access at all.
+    match /mcp_tokens/{id} { allow read, write: if false; }
+    match /mcp_audit_log/{id} { allow read, write: if false; }
+    match /mcp_changes/{id} { allow read, write: if false; }
+    match /mcp_oauth_clients/{id} { allow read, write: if false; }
+    match /mcp_oauth_codes/{id} { allow read, write: if false; }
+
     match /program_reports/{reportId} {
       // Only admins can read and write program reports
       allow read, write: if isAdmin();

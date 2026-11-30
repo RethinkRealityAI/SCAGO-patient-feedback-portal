@@ -23,7 +23,7 @@ import { NavCustomization } from '@/components/admin/nav-customization';
 import { RegionConfigEditor } from '@/components/admin/region-config-editor';
 
 export default function AdminPage() {
-  const { user, isAdmin, loading } = useAuth();
+  const { user, isAdmin, isSuperAdmin, loading } = useAuth();
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [timeoutError, setTimeoutError] = useState(false);
@@ -372,6 +372,21 @@ export default function AdminPage() {
           <RegionConfigEditor />
           <NavCustomization />
           <WebhookSettings />
+          {isSuperAdmin && (
+            <Card>
+              <CardHeader>
+                <CardTitle>MCP access</CardTitle>
+                <CardDescription>
+                  Let Claude change forms, regions, users and settings without a deploy. Patient data never leaves the portal.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button asChild variant="outline">
+                  <a href="/admin/mcp">Manage MCP access</a>
+                </Button>
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
       </Tabs>
 
