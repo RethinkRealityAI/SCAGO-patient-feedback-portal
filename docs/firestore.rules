@@ -278,6 +278,16 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /patient_audit_log/{entryId} {
+      // Who opened, changed or exported patient records; server-only via Admin SDK
+      allow read, write: if false;
+    }
+
+    match /patient_form_requests/{requestId} {
+      // Forms sent to a patient from their profile; server-only via Admin SDK
+      allow read, write: if false;
+    }
+
     match /patient_intake_conversions/{lockId} {
       // Idempotency locks for consent-to-patient conversion; server-only via Admin SDK
       allow read, write: if false;
