@@ -234,6 +234,16 @@ export function PatientProfile({ patientId }: PatientProfileProps) {
 
             {/* Things to do */}
             <div className="space-y-2">
+                {isCarer && !patient.lastInteraction && (
+                    <Alert>
+                        <Users className="h-4 w-4" />
+                        <AlertTitle>Family contact</AlertTitle>
+                        <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                            <span>Shown under the person they care for and not counted as a patient. If they start receiving support themselves, log an interaction and they get their own row.</span>
+                            <Button size="sm" variant="outline" onClick={() => { setTab('interactions'); setLogNow(n => n + 1); }}>Log their first interaction</Button>
+                        </AlertDescription>
+                    </Alert>
+                )}
                 {!isCarer && patient.consentStatus !== 'on_file' && (
                     <Alert className="border-amber-300 bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-100 [&>svg]:text-amber-700">
                         <AlertCircle className="h-4 w-4" />
