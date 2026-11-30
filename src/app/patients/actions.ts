@@ -38,6 +38,8 @@ import { suggestRegion, postalPrefix, slugify, type RegionContext, type RegionSu
 import { toCsv } from '@/lib/patients/csv';
 import { isPlaceholderDob, toDateInput } from '@/lib/patients/dates';
 import type { ImportRow } from '@/lib/patients/import';
+import { buildReport, reportColumnLabel, REPORT_COLUMNS, type ReportFilters, type ReportResult } from '@/lib/patients/report';
+import { generatePatientReportPdf } from '@/lib/patients/report-pdf';
 import { normalizeName, nameSimilarity, findDuplicates, splitName, type DuplicateMatch } from '@/lib/patients/name-utils';
 import { FORM_REQUESTS_COLLECTION, FORM_REQUEST_TTL_DAYS, isConsentForm, newRequestToken, recordFromDoc, type FormRequestRecord } from '@/lib/patients/form-requests';
 import { sendFormRequestEmail } from '@/lib/patients/form-request-email';
@@ -2430,5 +2432,80 @@ export async function commitImport(decisions: ImportDecision[]): Promise<{ succe
         return { success: true, created, updated, skipped, batchId };
     } catch (error) {
         return { success: false, created: 0, updated: 0, skipped: 0, error: error instanceof Error ? error.message : 'Import failed' };
+    }
+}
+
+// --- Reports workspace ---
+
+async function loadReportData(user: PatientActor, filters: ReportFilters): Promise<ReportResult> {
+    const firestore = getAdminFirestore();
+    const patients = await loadAccessiblePatients(user);
+    const ids = new Set(patients.map(p => p.id as string));
+    // Pad by a day each side for time zones; buildReport applies the exact window.
+    const start = new Date(`${filters.from}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - 1);
+    const end = new Date(`${filters.to}T23:59:59Z`);
+    end.setUTCDate(end.getUTCDate() + 1);
+    const snap = await firestore.collection(INTERACTIONS_COLLECTION).where('date', '>=', start).where('date', '<=', end).get();
+    const interactions = snap.docs
+        .map(d => ({ id: d.id, ...convertDates(d.data()) } as PatientInteraction))
+        .filter(i => ids.has(i.patientId));
+    return buildReport(patients, interactions, filters);
+}
+
+function cleanReportFilters(f: ReportFilters): ReportFilters {
+    const day = (v: string, fallback: string) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : fallback);
+    const today = toDateInput(new Date());
+    return {
+        from: day(f.from, '2000-01-01'),
+        to: day(f.to, today),
+        hospitals: (f.hospitals || []).map(String).slice(0, 100),
+        regions: (f.regions || []).map(String).slice(0, 50),
+        statuses: (f.statuses || []).map(String).slice(0, 10),
+        ageGroup: f.ageGroup === 'paediatric' || f.ageGroup === 'adult' ? f.ageGroup : 'all',
+        includeCaregivers: Boolean(f.includeCaregivers),
+        onlyContacted: Boolean(f.onlyContacted),
+        deidentify: Boolean(f.deidentify),
+        columns: (f.columns || []).filter(c => REPORT_COLUMNS.some(rc => rc.key === c)),
+    };
+}
+
+/** Live preview for the reports workspace. Nothing leaves the platform. */
+export async function runPatientReport(filters: ReportFilters): Promise<{ success: boolean; data?: ReportResult; error?: string }> {
+    try {
+        const user = await getCurrentUser();
+        return { success: true, data: await loadReportData(user, cleanReportFilters(filters)) };
+    } catch (error) {
+        console.error('Error running report:', error instanceof Error ? error.message : error);
+        return { success: false, error: error instanceof Error ? error.message : 'Failed to run report' };
+    }
+}
+
+/** Download a report as CSV or PDF. Recorded in the audit log. */
+export async function exportPatientReport(
+    filters: ReportFilters,
+    format: 'csv' | 'pdf',
+    title: string,
+    filtersSummary: string
+): Promise<{ success: boolean; data?: string; filename?: string; error?: string }> {
+    try {
+        const user = await getCurrentUser();
+        const clean = cleanReportFilters(filters);
+        const report = await loadReportData(user, clean);
+        const safeTitle = (title || 'Patient report').replace(/[^\w\s-]/g, '').trim().slice(0, 80) || 'Patient report';
+        const stamp = `${clean.from}_to_${clean.to}`;
+        await logPatientAudit(user, 'report.export', {
+            count: report.rows.length,
+            meta: { format, deidentified: clean.deidentify, from: clean.from, to: clean.to, columns: report.columns.join(',') },
+        });
+        if (format === 'csv') {
+            const csv = toCsv(report.columns.map(reportColumnLabel), report.rows.map(r => report.columns.map(c => r.values[c] ?? '')));
+            return { success: true, data: csv, filename: `${safeTitle} ${stamp}.csv` };
+        }
+        const bytes = await generatePatientReportPdf(report, { title: safeTitle, filtersSummary, generatedBy: user.email || 'SCAGO', deidentified: clean.deidentify });
+        return { success: true, data: Buffer.from(bytes).toString('base64'), filename: `${safeTitle} ${stamp}.pdf` };
+    } catch (error) {
+        console.error('Error exporting report:', error instanceof Error ? error.message : error);
+        return { success: false, error: error instanceof Error ? error.message : 'Failed to export report' };
     }
 }
