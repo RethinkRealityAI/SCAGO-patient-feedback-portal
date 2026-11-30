@@ -1,543 +1,376 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import { differenceInDays, format, startOfDay } from 'date-fns';
+import {
+    ChevronRight, Download, FileText, Loader2, MoreVertical, Plus, Search, SlidersHorizontal, User, UserRound, Users, X,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Card, CardContent } from '@/components/ui/card';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Label } from '@/components/ui/label';
 import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from '@/components/ui/table';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-    DropdownMenuCheckboxItem
+    DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import {
-    MoreVertical,
-    Search,
-    Filter,
-    Plus,
-    User,
-    FileText,
-    Calendar,
-    AlertCircle,
-    ChevronDown,
-    Download
-} from 'lucide-react';
-import { useToast } from '@/hooks/use-toast';
-import { getPatients } from '@/app/patients/actions';
-import { Patient, DEFAULT_REGIONS, CASE_STATUSES, PATIENT_NEEDS, getRegionDisplayLabel, getRegionDisplayWithCity } from '@/types/patient';
-import { getRegions } from '@/app/admin/user-actions';
-import { format, differenceInDays, subDays } from 'date-fns';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { useToast } from '@/hooks/use-toast';
+import { deletePatient, exportPatientsToCSV } from '@/app/patients/actions';
+import { CASE_STATUSES, PATIENT_NEEDS, type Patient } from '@/types/patient';
+import { buildDirectoryTree, filterTree, relationshipLabel, type DirectoryNode } from '@/lib/patients/relationships';
+import { ageFrom } from '@/lib/patients/dates';
+import { RegionBadge } from './RegionBadge';
 import { cn } from '@/lib/utils';
-import { CreateReportDialog } from '@/components/patients/CreateReportDialog';
 
-export function PatientList() {
+export type QuickView = 'all' | 'follow_up_due' | 'not_contacted' | 'missing_consent' | 'new';
+
+const PAGE = 50;
+
+export function isFollowUpDue(p: Patient, today = startOfDay(new Date())): boolean {
+    return Boolean(p.nextFollowUpDate) && new Date(p.nextFollowUpDate as Date) <= today && p.caseStatus === 'active';
+}
+
+export function isNotContacted(p: Patient): boolean {
+    if (p.caseStatus !== 'active' || p.recordType === 'caregiver') return false;
+    return !p.lastInteraction || differenceInDays(new Date(), new Date(p.lastInteraction.date)) > 30;
+}
+
+export function matchesQuickView(p: Patient, view: QuickView): boolean {
+    switch (view) {
+        case 'follow_up_due': return isFollowUpDue(p);
+        case 'not_contacted': return isNotContacted(p);
+        case 'missing_consent': return p.recordType !== 'caregiver' && p.consentStatus !== 'on_file';
+        case 'new': return Boolean(p.createdAt) && differenceInDays(new Date(), new Date(p.createdAt as Date)) <= 7;
+        default: return true;
+    }
+}
+
+const STATUS_STYLES: Record<string, string> = {
+    active: 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200 dark:border-emerald-900',
+    inactive: 'bg-muted text-muted-foreground',
+    closed: 'bg-muted text-muted-foreground',
+    deceased: 'bg-muted text-muted-foreground',
+};
+
+function PersonMeta({ p }: { p: Patient }) {
+    const age = ageFrom(p.dateOfBirth);
+    return (
+        <span className="text-xs text-muted-foreground">
+            {[age !== null ? `${age} yrs` : null, p.mrn ? `MRN ${p.mrn}` : null].filter(Boolean).join(' · ') || (p.recordType === 'caregiver' ? 'Caregiver contact' : 'Date of birth not recorded')}
+        </span>
+    );
+}
+
+interface PatientListProps {
+    patients: Patient[];
+    loading: boolean;
+    quickView: QuickView;
+    onQuickViewChange: (v: QuickView) => void;
+    onChanged: () => void;
+    regions: string[];
+}
+
+export function PatientList({ patients, loading, quickView, onQuickViewChange, onChanged, regions }: PatientListProps) {
     const router = useRouter();
     const { toast } = useToast();
-    const [patients, setPatients] = useState<Patient[]>([]);
-    const [filteredPatients, setFilteredPatients] = useState<Patient[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
+    const [search, setSearch] = useState('');
+    const [status, setStatus] = useState('active');
+    const [region, setRegion] = useState('all');
+    const [hospital, setHospital] = useState('all');
+    const [need, setNeed] = useState('all');
+    const [age, setAge] = useState('all');
+    const [expanded, setExpanded] = useState<Set<string>>(new Set());
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [limit, setLimit] = useState(PAGE);
+    const [toDelete, setToDelete] = useState<Patient | null>(null);
+    const [exporting, setExporting] = useState(false);
 
-    // Filters
-    const [searchTerm, setSearchTerm] = useState('');
-    const [statusFilter, setStatusFilter] = useState<string>('all');
-    const [regionFilter, setRegionFilter] = useState<string>('all');
-    const [hospitalFilter, setHospitalFilter] = useState<string>('all');
-    const [needsFilter, setNeedsFilter] = useState<string>('all');
-    const [timeFilter, setTimeFilter] = useState<string>('all'); // all, new_7_days, overdue_30_days
-    const [ageFilter, setAgeFilter] = useState<string>('all'); // all, pediatric, adult
-    const [regions, setRegions] = useState<string[]>([]);
+    useEffect(() => { setLimit(PAGE); }, [search, status, region, hospital, need, age, quickView]);
 
-    useEffect(() => {
-        loadPatients();
-    }, []);
+    const hospitals = useMemo(() => Array.from(new Set(patients.map(p => p.hospital).filter(Boolean))).sort(), [patients]);
+    const tree = useMemo(() => buildDirectoryTree(patients), [patients]);
 
-    useEffect(() => {
-        getRegions().then(setRegions);
-    }, []);
-
-    useEffect(() => {
-        filterPatients();
-    }, [patients, searchTerm, statusFilter, regionFilter, hospitalFilter, needsFilter, timeFilter, ageFilter]);
-
-    const loadPatients = async () => {
-        setIsLoading(true);
-        try {
-            const result = await getPatients();
-            if (result.success && result.data) {
-                setPatients(result.data);
-            } else {
-                toast({
-                    title: 'Error',
-                    description: result.error || 'Failed to load patients',
-                    variant: 'destructive',
-                });
+    const rows = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        const textMatch = (p: Patient) => !q || [p.fullName, p.hospital, p.mrn, p.contactInfo?.email, p.contactInfo?.phone, p.intakeCity]
+            .some(v => (v || '').toLowerCase().includes(q));
+        const searched = q ? filterTree(tree, textMatch) : tree;
+        return searched.filter(({ patient: p }) => {
+            if (status !== 'all' && p.caseStatus !== status) return false;
+            if (region === 'pending' ? !(p.region === 'Unknown' || p.regionNeedsReview) : region !== 'all' && p.region !== region) return false;
+            if (hospital !== 'all' && p.hospital !== hospital) return false;
+            if (need !== 'all' && !(p.needs || []).includes(need)) return false;
+            if (age !== 'all') {
+                const a = ageFrom(p.dateOfBirth);
+                if (a === null) return false;
+                if (age === 'paediatric' && a >= 18) return false;
+                if (age === 'adult' && a < 18) return false;
             }
-        } catch (error) {
-            console.error('Error loading patients:', error);
-            toast({
-                title: 'Error',
-                description: 'Failed to load patients',
-                variant: 'destructive',
-            });
-        } finally {
-            setIsLoading(false);
+            return matchesQuickView(p, quickView);
+        });
+    }, [tree, search, status, region, hospital, need, age, quickView]);
+
+    const activeFilterCount = [region !== 'all', hospital !== 'all', need !== 'all', age !== 'all'].filter(Boolean).length;
+    const visible = rows.slice(0, limit);
+    const rowIds = rows.map(r => r.patient.id as string);
+    const allSelected = rowIds.length > 0 && rowIds.every(id => selected.has(id));
+
+    const clearFilters = () => {
+        setSearch(''); setStatus('active'); setRegion('all'); setHospital('all'); setNeed('all'); setAge('all'); onQuickViewChange('all');
+    };
+
+    const toggle = (set: Set<string>, id: string) => {
+        const next = new Set(set);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+    };
+
+    const exportCsv = async () => {
+        const ids = selected.size ? [...selected] : rowIds;
+        if (!ids.length) return;
+        setExporting(true);
+        const res = await exportPatientsToCSV(ids);
+        setExporting(false);
+        if (!res.success || !res.data) {
+            toast({ title: 'Export failed', description: res.error, variant: 'destructive' });
+            return;
+        }
+        const url = URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `scago-directory-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+        toast({ title: `Exported ${ids.length} records`, description: 'This file contains personal information. Store it securely and delete it when done.' });
+    };
+
+    const confirmDelete = async () => {
+        if (!toDelete?.id) return;
+        const res = await deletePatient(toDelete.id);
+        setToDelete(null);
+        if (res.success) {
+            toast({ title: 'Record deleted' });
+            onChanged();
+        } else {
+            toast({ title: 'Could not delete', description: res.error, variant: 'destructive' });
         }
     };
 
-    const filterPatients = useCallback(() => {
-        let filtered = patients;
-
-        // Search filter
-        if (searchTerm) {
-            const q = searchTerm.toLowerCase();
-            filtered = filtered.filter(p =>
-                p.fullName.toLowerCase().includes(q) ||
-                p.hospital.toLowerCase().includes(q) ||
-                p.diagnosis.toLowerCase().includes(q) ||
-                (p.mrn || '').toLowerCase().includes(q)
-            );
-        }
-
-        // Status filter
-        if (statusFilter !== 'all') {
-            filtered = filtered.filter(p => p.caseStatus === statusFilter);
-        }
-
-        // Region filter
-        if (regionFilter !== 'all') {
-            filtered = filtered.filter(p => p.region === regionFilter);
-        }
-
-        // Hospital filter
-        if (hospitalFilter !== 'all') {
-            filtered = filtered.filter(p => p.hospital === hospitalFilter);
-        }
-
-        // Needs filter
-        if (needsFilter !== 'all') {
-            filtered = filtered.filter(p => p.needs && p.needs.includes(needsFilter));
-        }
-
-        // Time filter (New / Overdue)
-        if (timeFilter === 'new_7_days') {
-            const sevenDaysAgo = subDays(new Date(), 7);
-            filtered = filtered.filter(p => p.createdAt && new Date(p.createdAt) >= sevenDaysAgo);
-        } else if (timeFilter === 'overdue_30_days') {
-            filtered = filtered.filter(p => {
-                if (!p.lastInteraction) return true; // Never interacted matches overdue logic
-                return differenceInDays(new Date(), p.lastInteraction.date) > 30;
-            });
-        }
-
-        // Age filter (Pediatric < 18, Adult >= 18)
-        if (ageFilter !== 'all') {
-            filtered = filtered.filter(p => {
-                const age = differenceInDays(new Date(), new Date(p.dateOfBirth)) / 365.25;
-                if (ageFilter === 'pediatric') return age < 18;
-                if (ageFilter === 'adult') return age >= 18;
-                return true;
-            });
-        }
-
-        setFilteredPatients(filtered);
-    }, [patients, searchTerm, statusFilter, regionFilter, hospitalFilter, needsFilter, timeFilter, ageFilter]);
-
-    const handleViewProfile = (patientId: string) => {
-        router.push(`/patients/${patientId}`);
+    const renderRow = (node: DirectoryNode) => {
+        const p = node.patient;
+        const id = p.id as string;
+        const isOpen = expanded.has(id);
+        const due = isFollowUpDue(p);
+        const stale = isNotContacted(p);
+        return (
+            <Fragment key={id}>
+                <div className="group grid grid-cols-[auto_auto_minmax(0,1fr)_auto] items-center gap-3 border-b px-3 py-3 hover:bg-muted/40 md:grid-cols-[auto_auto_minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.2fr)_auto]">
+                    <Checkbox checked={selected.has(id)} onCheckedChange={() => setSelected(s => toggle(s, id))} aria-label={`Select ${p.fullName}`} />
+                    {node.linked.length > 0 ? (
+                        <Button
+                            variant="ghost" size="icon" className="h-7 w-7"
+                            onClick={() => setExpanded(s => toggle(s, id))}
+                            aria-expanded={isOpen} aria-label={`${isOpen ? 'Hide' : 'Show'} ${node.linked.length} linked ${node.linked.length === 1 ? 'person' : 'people'}`}
+                        >
+                            <ChevronRight className={cn('h-4 w-4 transition-transform', isOpen && 'rotate-90')} />
+                        </Button>
+                    ) : <span className="w-7" />}
+                    <Link href={`/patients/${id}`} className="min-w-0 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate font-medium">{p.fullName}</span>
+                            {p.recordType === 'caregiver' && <Badge variant="secondary" className="text-[10px]">Caregiver</Badge>}
+                            {node.linked.length > 0 && (
+                                <span className="flex items-center gap-1 text-xs text-muted-foreground"><Users className="h-3 w-3" />{node.linked.length}</span>
+                            )}
+                        </div>
+                        <PersonMeta p={p} />
+                    </Link>
+                    <div className="hidden min-w-0 md:block">
+                        <div className="truncate text-sm">{p.hospital}</div>
+                        <RegionBadge region={p.region} needsReview={p.regionNeedsReview} className="mt-1" />
+                    </div>
+                    <div className="hidden min-w-0 text-sm md:block">
+                        {due ? (
+                            <span className="font-medium text-amber-700 dark:text-amber-300">Follow up {format(new Date(p.nextFollowUpDate as Date), 'MMM d')}</span>
+                        ) : p.lastInteraction ? (
+                            <span className={cn(stale && 'text-destructive')}>Last contact {format(new Date(p.lastInteraction.date), 'MMM d, yyyy')}</span>
+                        ) : (
+                            <span className="text-muted-foreground">No contact logged</span>
+                        )}
+                        <div className="mt-1 flex gap-1">
+                            <Badge variant="outline" className={cn('text-[10px] capitalize', STATUS_STYLES[p.caseStatus])}>{p.caseStatus}</Badge>
+                            {p.recordType !== 'caregiver' && p.consentStatus !== 'on_file' && (
+                                <Badge variant="outline" className="border-amber-200 bg-amber-50 text-[10px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-200">No consent</Badge>
+                            )}
+                        </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-1">
+                        <Button variant="ghost" size="sm" className="hidden h-8 sm:inline-flex" onClick={() => router.push(`/patients/${id}?tab=interactions&log=1`)}>
+                            <FileText className="mr-1.5 h-4 w-4" />Log
+                        </Button>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`More actions for ${p.fullName}`}><MoreVertical className="h-4 w-4" /></Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                                <DropdownMenuItem onClick={() => router.push(`/patients/${id}`)}><User className="mr-2 h-4 w-4" />Open profile</DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => router.push(`/patients/${id}?tab=interactions&log=1`)}><FileText className="mr-2 h-4 w-4" />Log interaction</DropdownMenuItem>
+                                <DropdownMenuItem onClick={() => router.push(`/patients/${id}?tab=household`)}><Users className="mr-2 h-4 w-4" />Link family member</DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem className="text-destructive focus:text-destructive" onClick={() => setToDelete(p)}>Delete record</DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                    </div>
+                </div>
+                {isOpen && node.linked.map(l => (
+                    <Link
+                        key={`${id}-${l.patient.id}`}
+                        href={`/patients/${l.patient.id}`}
+                        className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 border-b bg-muted/20 py-2 pl-[4.25rem] pr-3 text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    >
+                        <UserRound className="h-4 w-4 text-muted-foreground" />
+                        <span className="min-w-0 truncate">
+                            <span className="font-medium">{l.patient.fullName}</span>
+                            <span className="text-muted-foreground"> · {relationshipLabel(l.type)}</span>
+                        </span>
+                        <span className="truncate text-xs text-muted-foreground">{l.patient.contactInfo?.phone || l.patient.contactInfo?.email || ''}</span>
+                    </Link>
+                ))}
+            </Fragment>
+        );
     };
-
-    const handleQuickLogInteraction = (patientId: string) => {
-        router.push(`/patients/${patientId}?tab=interactions`);
-    };
-
-    const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-    const [patientToDelete, setPatientToDelete] = useState<string | null>(null);
-
-    const handleDeleteClick = (patientId: string) => {
-        setPatientToDelete(patientId);
-        setDeleteDialogOpen(true);
-    };
-
-    const handleExportCSV = async () => {
-        try {
-            const { exportPatientsToCSV } = await import('@/app/patients/actions');
-            // Filter by current search/filter criteria if needed, or just export visible patients
-            // For now, let's export all visible patients by passing their IDs
-            const patientIds = filteredPatients.map(p => p.id).filter(id => id !== undefined) as string[];
-
-            if (patientIds.length === 0) {
-                toast({
-                    title: 'No Patients',
-                    description: 'No patients to export based on current filters.',
-                    variant: 'default',
-                });
-                return;
-            }
-
-            const result = await exportPatientsToCSV(patientIds);
-
-            if (result.success && result.data) {
-                // Create a blob and download
-                const blob = new Blob([result.data], { type: 'text/csv' });
-                const url = window.URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `patients_export_${format(new Date(), 'yyyy-MM-dd')}.csv`;
-                document.body.appendChild(a);
-                a.click();
-                window.URL.revokeObjectURL(url);
-                document.body.removeChild(a);
-
-                toast({
-                    title: 'Export Successful',
-                    description: `Exported ${patientIds.length} patient records.`,
-                });
-            } else {
-                toast({
-                    title: 'Error',
-                    description: result.error || 'Failed to export patients',
-                    variant: 'destructive',
-                });
-            }
-        } catch (error) {
-            console.error('Error export patients:', error);
-            toast({
-                title: 'Error',
-                description: 'An unexpected error occurred during export',
-                variant: 'destructive',
-            });
-        }
-    };
-
-    const handleDeleteConfirm = async () => {
-        if (!patientToDelete) return;
-
-        try {
-            const { deletePatient } = await import('@/app/patients/actions');
-            const result = await deletePatient(patientToDelete);
-
-            if (result.success) {
-                toast({
-                    title: 'Patient Deleted',
-                    description: 'Patient record has been permanently deleted.',
-                });
-                loadPatients(); // Reload the list
-            } else {
-                toast({
-                    title: 'Error',
-                    description: result.error || 'Failed to delete patient',
-                    variant: 'destructive',
-                });
-            }
-        } catch (error) {
-            console.error('Error deleting patient:', error);
-            toast({
-                title: 'Error',
-                description: 'An unexpected error occurred',
-                variant: 'destructive',
-            });
-        } finally {
-            setDeleteDialogOpen(false);
-            setPatientToDelete(null);
-        }
-    };
-
-    const getStatusBadge = (status: string) => {
-        switch (status) {
-            case 'active':
-                return <Badge className="bg-green-100 text-green-800 hover:bg-green-200">Active</Badge>;
-            case 'inactive':
-                return <Badge variant="secondary">Inactive</Badge>;
-            case 'closed':
-                return <Badge variant="outline">Closed</Badge>;
-            default:
-                return <Badge variant="outline">{status}</Badge>;
-        }
-    };
-
-    const getConsentBadge = (status: string) => {
-        if (status === 'on_file') {
-            return <Badge variant="outline" className="text-green-600 border-green-200 bg-green-50">Consent on File</Badge>;
-        }
-        return <Badge variant="outline" className="text-amber-600 border-amber-200 bg-amber-50">Missing Consent</Badge>;
-    };
-
-    const isOverdue = (patient: Patient) => {
-        if (!patient.lastInteraction) return false;
-        // date is guaranteed to be a Date object now due to actions.ts update
-        return differenceInDays(new Date(), patient.lastInteraction.date) > 30;
-    };
-
-    // Extract unique hospitals for filter
-    const hospitals = Array.from(new Set(patients.map(p => p.hospital))).sort();
 
     return (
         <Card>
-            <CardHeader>
-                <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
-                    <div className="flex items-center gap-4">
-                        <div className="p-3 rounded-2xl bg-primary/10 border border-primary/20 shadow-sm">
-                            <User className="h-6 w-6 text-primary" fill="currentColor" />
-                        </div>
-                        <div>
-                            <CardTitle className="text-2xl font-bold tracking-tight">
-                                Patient Directory
-                            </CardTitle>
-                            <CardDescription className="text-base">
-                                Manage and track active patient records ({filteredPatients.length} total)
-                            </CardDescription>
-                        </div>
+            <CardContent className="p-0">
+                <div className="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center">
+                    <div className="relative flex-1">
+                        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                        <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by name, family member, hospital, MRN, email or phone" className="pl-9" aria-label="Search the directory" />
                     </div>
-                    <div className="flex gap-3 w-full sm:w-auto">
-                        <CreateReportDialog
-                            scope="roster"
-                            patientIds={filteredPatients.map((p) => p.id).filter(Boolean) as string[]}
-                            defaultHospital={hospitalFilter !== 'all' ? hospitalFilter : undefined}
-                            buttonLabel="Create Report"
-                            buttonVariant="outline"
-                            className="flex-1 sm:flex-none rounded-xl h-11 border-primary/20 hover:bg-primary/5 transition-colors"
-                            disabled={filteredPatients.length === 0}
-                        />
-                        <Button variant="outline" onClick={handleExportCSV} className="flex-1 sm:flex-none rounded-xl h-11 border-primary/20 hover:bg-primary/5 transition-colors">
-                            <Download className="h-4 w-4 mr-2" />
-                            Export Data
-                        </Button>
-                        <Button onClick={() => router.push('/patients/new')} className="flex-1 sm:flex-none rounded-xl h-11 shadow-lg shadow-primary/20 transition-all active:scale-95">
-                            <Plus className="h-5 w-5 mr-2" />
-                            Add Patient
-                        </Button>
-                    </div>
-                </div>
-            </CardHeader>
-            <CardContent>
-                {/* Filters */}
-                <div className="space-y-4 mb-6">
-                    <div className="flex flex-col md:flex-row gap-4 flex-wrap">
-                        <div className="flex-1 relative min-w-[250px]">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-primary/70" fill="currentColor" />
-                            <Input
-                                placeholder="Search patients by name, hospital, MRN..."
-                                value={searchTerm}
-                                onChange={(e) => setSearchTerm(e.target.value)}
-                                className="pl-10 h-11 rounded-xl border-primary/10 focus-visible:ring-primary/20 transition-all shadow-sm"
-                            />
-                        </div>
-
-                        <Select value={timeFilter} onValueChange={setTimeFilter}>
-                            <SelectTrigger className="w-[160px]">
-                                <SelectValue placeholder="Time Period" />
-                            </SelectTrigger>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Select value={status} onValueChange={setStatus}>
+                            <SelectTrigger className="w-[130px]" aria-label="Case status"><SelectValue /></SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="all">All Time</SelectItem>
-                                <SelectItem value="new_7_days">New (Last 7 Days)</SelectItem>
-                                <SelectItem value="overdue_30_days">Overdue (&gt;30 Days)</SelectItem>
+                                <SelectItem value="all">All statuses</SelectItem>
+                                {CASE_STATUSES.map(s => <SelectItem key={s} value={s} className="capitalize">{s}</SelectItem>)}
                             </SelectContent>
                         </Select>
-
-                        <Select value={ageFilter} onValueChange={setAgeFilter}>
-                            <SelectTrigger className="w-[140px]">
-                                <SelectValue placeholder="Age Group" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">All Ages</SelectItem>
-                                <SelectItem value="pediatric">Pediatric (&lt;18)</SelectItem>
-                                <SelectItem value="adult">Adult (18+)</SelectItem>
-                            </SelectContent>
-                        </Select>
-
-                        <Select value={statusFilter} onValueChange={setStatusFilter}>
-                            <SelectTrigger className="w-[140px]">
-                                <SelectValue placeholder="Status" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">All Status</SelectItem>
-                                {CASE_STATUSES.map(status => (
-                                    <SelectItem key={status} value={status}>{status.charAt(0).toUpperCase() + status.slice(1)}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-
-                        <Select value={regionFilter} onValueChange={setRegionFilter}>
-                            <SelectTrigger className="w-[140px]">
-                                <SelectValue placeholder="Region" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">All Regions</SelectItem>
-                                {(regions.length ? regions : DEFAULT_REGIONS).map(region => (
-                                    <SelectItem key={region} value={region}>{getRegionDisplayLabel(region)}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-
-                        <Select value={hospitalFilter} onValueChange={setHospitalFilter}>
-                            <SelectTrigger className="w-[180px]">
-                                <SelectValue placeholder="Hospital" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">All Hospitals</SelectItem>
-                                {hospitals.map(hospital => (
-                                    <SelectItem key={hospital} value={hospital}>{hospital}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-
-                        <Select value={needsFilter} onValueChange={setNeedsFilter}>
-                            <SelectTrigger className="w-[160px]">
-                                <SelectValue placeholder="Needs" />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value="all">All Needs</SelectItem>
-                                {PATIENT_NEEDS.map(need => (
-                                    <SelectItem key={need} value={need}>{need.replace(/_/g, ' ')}</SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
-
-                        <Button
-                            variant="ghost"
-                            size="icon"
-                            onClick={() => {
-                                setSearchTerm('');
-                                setStatusFilter('all');
-                                setRegionFilter('all');
-                                setHospitalFilter('all');
-                                setNeedsFilter('all');
-                                setTimeFilter('all');
-                                setAgeFilter('all');
-                            }}
-                            title="Clear Filters"
-                            className="rounded-xl"
-                        >
-                            <Filter className="h-4 w-4 text-primary/70" fill="currentColor" />
+                        <Popover>
+                            <PopoverTrigger asChild>
+                                <Button variant="outline" className="gap-2">
+                                    <SlidersHorizontal className="h-4 w-4" />Filters
+                                    {activeFilterCount > 0 && <Badge className="h-5 px-1.5">{activeFilterCount}</Badge>}
+                                </Button>
+                            </PopoverTrigger>
+                            <PopoverContent align="end" className="w-72 space-y-3">
+                                <div className="space-y-1.5">
+                                    <Label>Region</Label>
+                                    <Select value={region} onValueChange={setRegion}>
+                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="all">All regions</SelectItem>
+                                            <SelectItem value="pending">Region pending</SelectItem>
+                                            {regions.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label>Hospital</Label>
+                                    <Select value={hospital} onValueChange={setHospital}>
+                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="all">All hospitals</SelectItem>
+                                            {hospitals.map(h => <SelectItem key={h} value={h}>{h}</SelectItem>)}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label>Age</Label>
+                                    <Select value={age} onValueChange={setAge}>
+                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="all">All ages</SelectItem>
+                                            <SelectItem value="paediatric">Under 18</SelectItem>
+                                            <SelectItem value="adult">18 and over</SelectItem>
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                <div className="space-y-1.5">
+                                    <Label>Need</Label>
+                                    <Select value={need} onValueChange={setNeed}>
+                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectContent>
+                                            <SelectItem value="all">Any need</SelectItem>
+                                            {PATIENT_NEEDS.map(n => <SelectItem key={n} value={n} className="capitalize">{n.replace(/_/g, ' ')}</SelectItem>)}
+                                        </SelectContent>
+                                    </Select>
+                                </div>
+                                <Button variant="ghost" size="sm" className="w-full" onClick={clearFilters}>Reset all filters</Button>
+                            </PopoverContent>
+                        </Popover>
+                        <Button variant="outline" onClick={exportCsv} disabled={exporting || rows.length === 0}>
+                            {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                            {selected.size ? `Export ${selected.size}` : 'Export'}
                         </Button>
                     </div>
                 </div>
 
-                {/* Table */}
-                <div className="rounded-md border">
-                    <Table>
-                        <TableHeader>
-                            <TableRow>
-                                <TableHead>Name</TableHead>
-                                <TableHead>Hospital / Region</TableHead>
-                                <TableHead>Status</TableHead>
-                                <TableHead>Consent</TableHead>
-                                <TableHead>Last Interaction</TableHead>
-                                <TableHead className="text-right">Actions</TableHead>
-                            </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                            {isLoading ? (
-                                <TableRow>
-                                    <TableCell colSpan={6} className="text-center py-8">
-                                        Loading patients...
-                                    </TableCell>
-                                </TableRow>
-                            ) : filteredPatients.length === 0 ? (
-                                <TableRow>
-                                    <TableCell colSpan={6} className="text-center py-8 text-muted-foreground">
-                                        No patients found
-                                    </TableCell>
-                                </TableRow>
-                            ) : (
-                                filteredPatients.map((patient) => (
-                                    <TableRow key={patient.id} className="cursor-pointer hover:bg-muted/50" onClick={() => patient.id && handleViewProfile(patient.id)}>
-                                        <TableCell className="font-medium">
-                                            <div>{patient.fullName}</div>
-                                            {patient.mrn && <div className="text-xs text-muted-foreground">MRN: {patient.mrn}</div>}
-                                        </TableCell>
-                                        <TableCell>
-                                            <div>{patient.hospital}</div>
-                                            <div className="text-xs text-muted-foreground">{getRegionDisplayWithCity(patient.region, patient.intakeCity ?? patient.intakeRegionResolution)}</div>
-                                        </TableCell>
-                                        <TableCell>{getStatusBadge(patient.caseStatus)}</TableCell>
-                                        <TableCell>{getConsentBadge(patient.consentStatus)}</TableCell>
-                                        <TableCell>
-                                            {patient.lastInteraction ? (
-                                                <div className="text-sm">
-                                                    <div className={cn(isOverdue(patient) ? "text-red-500 font-medium" : "")}>
-                                                        {format(patient.lastInteraction.date, 'MMM d, yyyy')}
-                                                    </div>
-                                                    <div className="text-xs text-muted-foreground truncate max-w-[150px]">
-                                                        {patient.lastInteraction.summary}
-                                                    </div>
-                                                </div>
-                                            ) : (
-                                                <span className="text-muted-foreground text-xs">-</span>
-                                            )}
-                                        </TableCell>
-                                        <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                                            <div className="flex items-center justify-end gap-0.5">
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                                                    onClick={() => patient.id && handleQuickLogInteraction(patient.id)}
-                                                    title="Log interaction"
-                                                >
-                                                    <FileText className="h-4 w-4" />
-                                                    <span className="sr-only">Log interaction</span>
-                                                </Button>
-                                                <DropdownMenu>
-                                                    <DropdownMenuTrigger asChild>
-                                                        <Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground">
-                                                            <span className="sr-only">More actions</span>
-                                                            <MoreVertical className="h-4 w-4" />
-                                                        </Button>
-                                                    </DropdownMenuTrigger>
-                                                    <DropdownMenuContent align="end">
-                                                        <DropdownMenuItem onClick={(e) => { e.stopPropagation(); patient.id && handleViewProfile(patient.id); }}>
-                                                            <User className="mr-2 h-4 w-4" />
-                                                            View Profile
-                                                        </DropdownMenuItem>
-                                                        <DropdownMenuItem onClick={(e) => { e.stopPropagation(); patient.id && handleQuickLogInteraction(patient.id); }}>
-                                                            <Calendar className="mr-2 h-4 w-4" />
-                                                            Log Interaction
-                                                        </DropdownMenuItem>
-                                                        <DropdownMenuSeparator />
-                                                        <DropdownMenuItem
-                                                            className="text-destructive focus:text-destructive"
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                patient.id && handleDeleteClick(patient.id);
-                                                            }}
-                                                        >
-                                                            Delete Patient
-                                                        </DropdownMenuItem>
-                                                    </DropdownMenuContent>
-                                                </DropdownMenu>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                ))
-                            )}
-                        </TableBody>
-                    </Table>
+                {(quickView !== 'all' || activeFilterCount > 0 || search) && (
+                    <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-4 py-2 text-sm">
+                        <span className="text-muted-foreground">Showing {rows.length} of {tree.length}</span>
+                        <Button variant="link" size="sm" className="h-auto p-0" onClick={clearFilters}><X className="mr-1 h-3 w-3" />Clear</Button>
+                    </div>
+                )}
+
+                <div className="hidden grid-cols-[auto_auto_minmax(0,2fr)_minmax(0,1.5fr)_minmax(0,1.2fr)_auto] items-center gap-3 border-b px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground md:grid">
+                    <Checkbox
+                        checked={allSelected}
+                        onCheckedChange={() => setSelected(allSelected ? new Set() : new Set(rowIds))}
+                        aria-label="Select all shown"
+                    />
+                    <span className="w-7" />
+                    <span>Person we support</span>
+                    <span>Hospital · region</span>
+                    <span>Contact</span>
+                    <span className="w-24" />
                 </div>
+
+                {loading ? (
+                    <div className="flex h-40 items-center justify-center text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" />Loading directory…</div>
+                ) : rows.length === 0 ? (
+                    <div className="flex flex-col items-center gap-3 py-14 text-center">
+                        <Users className="h-8 w-8 text-muted-foreground" />
+                        <p className="font-medium">{patients.length === 0 ? 'No one in the directory yet' : 'No one matches these filters'}</p>
+                        {patients.length === 0 ? (
+                            <Button onClick={() => router.push('/patients/new')}><Plus className="mr-2 h-4 w-4" />Add the first person</Button>
+                        ) : (
+                            <Button variant="outline" onClick={clearFilters}>Clear filters</Button>
+                        )}
+                    </div>
+                ) : (
+                    <div>{visible.map(renderRow)}</div>
+                )}
+
+                {rows.length > limit && (
+                    <div className="flex justify-center p-4">
+                        <Button variant="outline" onClick={() => setLimit(l => l + PAGE)}>Show more ({rows.length - limit} left)</Button>
+                    </div>
+                )}
             </CardContent>
 
-            {/* Delete Confirmation Dialog */}
             <ConfirmDialog
-                open={deleteDialogOpen}
-                onOpenChange={setDeleteDialogOpen}
-                onConfirm={handleDeleteConfirm}
-                title="Delete Patient"
-                description="Are you sure you want to delete this patient? This action cannot be undone and will permanently remove all patient data, interactions, and documents."
-                confirmText="Delete"
+                open={Boolean(toDelete)}
+                onOpenChange={o => !o && setToDelete(null)}
+                onConfirm={confirmDelete}
+                title={`Delete ${toDelete?.fullName || 'record'}?`}
+                description="This permanently removes the record with its interactions and documents, and unlinks any family members. It cannot be undone."
+                confirmText="Delete permanently"
                 cancelText="Cancel"
                 variant="destructive"
             />

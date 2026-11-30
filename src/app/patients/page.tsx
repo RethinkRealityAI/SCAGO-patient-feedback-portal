@@ -1,53 +1,75 @@
 'use client';
 
-import { Suspense } from 'react';
-import { PatientList } from '@/components/patients/PatientList';
+import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { BookOpen, FileBarChart, MapPinned, Plus, Upload } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { PatientList, type QuickView } from '@/components/patients/PatientList';
 import { PatientStats } from '@/components/patients/PatientStats';
 import { PatientTutorialModal } from '@/components/patients/patient-tutorial-modal';
-import { Loader2, Users2 } from 'lucide-react';
+import { usePatientWorkspace } from '@/components/patients/use-workspace';
+import { getAllPatients } from '@/app/patients/actions';
+import { useToast } from '@/hooks/use-toast';
+import { PATIENT_GUIDE_URL } from '@/lib/patients/guide';
+import type { Patient } from '@/types/patient';
 
 export default function PatientsPage() {
+    const { toast } = useToast();
+    const workspace = usePatientWorkspace();
+    const [patients, setPatients] = useState<Patient[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [quickView, setQuickView] = useState<QuickView>('all');
+
+    const load = useCallback(async () => {
+        setLoading(true);
+        const res = await getAllPatients();
+        if (res.success) setPatients(res.data);
+        else toast({ title: 'Could not load the directory', description: res.error, variant: 'destructive' });
+        setLoading(false);
+    }, [toast]);
+
+    useEffect(() => { load(); }, [load]);
+
     return (
-        <div className="container mx-auto py-6 space-y-8">
+        <div className="container mx-auto space-y-6 py-6">
             <PatientTutorialModal />
 
-            <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-3">
-                    <div className="p-2 rounded-xl bg-primary/10 border border-primary/20">
-                        <Users2 className="h-6 w-6 text-primary" fill="currentColor" />
-                    </div>
-                    <h1 className="text-3xl font-bold tracking-tight">Patient Management</h1>
+            <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+                <div>
+                    <h1 className="text-2xl font-bold tracking-tight">Patient directory</h1>
+                    <p className="text-sm text-muted-foreground">Everyone we support, with their parents, guardians and caregivers listed underneath.</p>
                 </div>
-                <p className="text-muted-foreground text-lg">
-                    Manage patient records, track interactions, and handle documents with ease.
-                </p>
+                <div className="flex flex-wrap gap-2">
+                    {workspace.isSuperAdmin && (
+                        <Button variant="outline" asChild>
+                            <Link href="/patients/regions">
+                                <MapPinned className="mr-2 h-4 w-4" />Regions
+                                {workspace.regionReviewCount > 0 && <Badge variant="secondary" className="ml-2">{workspace.regionReviewCount}</Badge>}
+                            </Link>
+                        </Button>
+                    )}
+                    <Button variant="outline" asChild><Link href="/patients/reports"><FileBarChart className="mr-2 h-4 w-4" />Reports</Link></Button>
+                    <Button variant="outline" asChild><Link href="/patients/import"><Upload className="mr-2 h-4 w-4" />Import</Link></Button>
+                    {PATIENT_GUIDE_URL && (
+                        <Button variant="ghost" asChild>
+                            <a href={PATIENT_GUIDE_URL} target="_blank" rel="noopener noreferrer"><BookOpen className="mr-2 h-4 w-4" />Guide</a>
+                        </Button>
+                    )}
+                    <Button asChild><Link href="/patients/new"><Plus className="mr-2 h-4 w-4" />Add person</Link></Button>
+                </div>
             </div>
 
-            <div className="grid gap-8">
-                {/* Statistics Cards */}
-                <Suspense
-                    fallback={
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-                            {[1, 2, 3, 4].map((i) => (
-                                <div key={i} className="h-24 bg-muted animate-pulse rounded-lg" />
-                            ))}
-                        </div>
-                    }
-                >
-                    <PatientStats />
-                </Suspense>
+            <PatientStats patients={patients} loading={loading} active={quickView} onSelect={setQuickView} />
 
-                {/* Patient List */}
-                <Suspense
-                    fallback={
-                        <div className="flex items-center justify-center h-[400px]">
-                            <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-                        </div>
-                    }
-                >
-                    <PatientList />
-                </Suspense>
-            </div>
+            <PatientList
+                patients={patients}
+                loading={loading}
+                quickView={quickView}
+                onQuickViewChange={setQuickView}
+                onChanged={load}
+                regions={workspace.regions}
+            />
         </div>
     );
 }
