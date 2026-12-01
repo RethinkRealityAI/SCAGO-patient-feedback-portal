@@ -16,6 +16,7 @@ import { regionTools } from './tools/regions';
 import { settingsTools } from './tools/settings';
 import { userTools } from './tools/users';
 import { ToolError, type McpContext, type McpTool } from './types';
+import { sendWelcomeEmail } from './welcome-email';
 
 export const ALL_TOOLS: McpTool[] = [...insightTools, ...formTools, ...regionTools, ...userTools, ...settingsTools];
 for (const t of ALL_TOOLS) toolScopes.set(t.name, t.scope);
@@ -83,7 +84,7 @@ export function createMcpServer(ctx: McpContext, meta: { ip?: string }) {
 
           const { confirm, ...args } = rawArgs as Record<string, unknown> & { confirm?: string };
           const plan = dropNoOps(await tool.plan(ctx, args as any));
-          if (plan.ops.length === 0) {
+          if (plan.ops.length === 0 && !plan.followUp) {
             await audit({ mode: 'preview', ok: true, message: 'no changes' });
             return text({ status: 'no_changes', message: 'Everything is already as requested; nothing to do.' });
           }
@@ -98,6 +99,9 @@ export function createMcpServer(ctx: McpContext, meta: { ip?: string }) {
               changes: describeOps(plan.ops),
               warnings: plan.warnings?.length ? plan.warnings : undefined,
               cannotBeFullyUndone: plan.irreversible,
+              alsoSends: plan.followUp?.welcomeEmail
+                ? `An email to ${plan.followUp.welcomeEmail.email} with a one-time link to set their password.`
+                : undefined,
               confirm: code,
               confirmExpiresAt: expiresAt,
               howToApply: `Show this preview to the person. If they agree, call ${tool.name} again with the same inputs plus "confirm": "${code}".`,
@@ -119,17 +123,24 @@ export function createMcpServer(ctx: McpContext, meta: { ip?: string }) {
             return text(preview(why));
           }
 
-          const applied = await applyPlan(
+          const applied = plan.ops.length === 0 ? null : await applyPlan(
             { db: ctx.db, auth: ctx.auth, makeTimestamp: (d) => Timestamp.fromDate(d) },
             { tool: tool.name, tokenId: ctx.token.id, tokenName: ctx.token.name, actor: ctx.actor, revertOf: tool.name === 'change_revert' ? String(args.changeId) : undefined },
             plan,
           );
-          await audit({ mode: 'apply', ok: true, message: plan.summary, changeId: applied.changeId });
+          let email: string | undefined;
+          if (plan.followUp?.welcomeEmail) {
+            const w = plan.followUp.welcomeEmail;
+            const res = await sendWelcomeEmail(ctx.auth, { email: w.email, name: w.name, origin: ctx.origin, isReset: w.isReset });
+            email = res.sent ? `Set-password email sent to ${w.email}.` : `The set-password email was NOT sent (${res.error}). The person can use "Forgot password" on the sign-in page.`;
+          }
+          await audit({ mode: 'apply', ok: true, message: [plan.summary, email].filter(Boolean).join(' | '), changeId: applied?.changeId });
           return text({
             status: 'applied',
             summary: plan.summary,
-            changeId: applied.changeId,
-            undo: applied.revertible ? `change_revert with changeId "${applied.changeId}"` : 'Not automatically reversible (too large to snapshot).',
+            changeId: applied?.changeId,
+            undo: !applied ? undefined : applied.revertible ? `change_revert with changeId "${applied.changeId}"` : 'Not automatically reversible (too large to snapshot).',
+            email,
             warnings: plan.warnings?.length ? plan.warnings : undefined,
           });
         } catch (err) {

@@ -6,7 +6,7 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import { getAdminAuth, getAdminFirestore } from '@/lib/firebase-admin';
 import { writeAudit } from '@/lib/mcp/audit';
 import { mcpEnabled } from '@/lib/mcp/config';
-import { resourceMetadataUrl } from '@/lib/mcp/origin';
+import { publicOrigin, resourceMetadataUrl } from '@/lib/mcp/origin';
 import { createMcpServer } from '@/lib/mcp/server';
 import { verifyToken } from '@/lib/mcp/tokens';
 
@@ -44,7 +44,7 @@ async function handle(request: Request): Promise<Response> {
 
   const token = check.record;
   const server = createMcpServer(
-    { token, db: getAdminFirestore(), auth: getAdminAuth(), actor: `mcp:${token.name} (${token.createdBy})` },
+    { token, db: getAdminFirestore(), auth: getAdminAuth(), actor: `mcp:${token.name} (${token.createdBy})`, origin: publicOrigin(request) },
     { ip: clientIp(request) },
   );
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

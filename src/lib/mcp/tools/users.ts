@@ -115,21 +115,46 @@ export const userTools = [
       'Create a portal login. No password is set: the person uses "Forgot password" on the sign-in page to choose one. Admin roles are limited to approved email domains.',
     scope: 'users:write',
     destructive: true,
-    input: { email, name: z.string().max(120).optional(), role: z.enum(ROLES), ...accessInput },
+    input: {
+      email,
+      name: z.string().max(120).optional(),
+      role: z.enum(ROLES),
+      ...accessInput,
+      sendWelcomeEmail: z.boolean().default(true).describe('Email the person a one-time link to set their password (sent by the portal; the link is never shown here).'),
+    },
     plan: async (ctx, args) => {
       if (await readAuthState(ctx.auth, args.email)) throw new ToolError(`${args.email} already has an account; use user_set_role or user_set_access.`);
       if (ADMIN_ROLES.includes(args.role)) checkDomain(args.email, `an ${args.role} role`);
       if ((args.pages || []).some((p) => PHI_PAGES.includes(p))) checkDomain(args.email, 'those pages');
-      const perms = await permissionsDoc(ctx);
+      const raw = await readDoc(ctx.db, 'config/page_permissions');
+      const perms = (raw || {}) as Record<string, any>;
       const after: AuthState = { role: args.role, disabled: false, displayName: args.name || null };
       const ops: Op[] = [{ type: 'auth-user', email: args.email, before: null, after }];
       if (args.pages || args.forms || args.regions || args.defaultView) {
-        ops.push({ type: 'doc', path: 'config/page_permissions', before: perms as any, after: withAccess(perms, args.email, args) as any });
+        ops.push({ type: 'doc', path: 'config/page_permissions', before: raw as any, after: withAccess(perms, args.email, args) as any });
       }
       return {
         summary: `Create ${args.role} account for ${args.email}`,
         ops,
-        warnings: ['Tell the person to open the sign-in page and use "Forgot password" to set their password.'],
+        followUp: args.sendWelcomeEmail ? { welcomeEmail: { email: args.email, name: args.name } } : undefined,
+        warnings: args.sendWelcomeEmail ? [] : ['No email will be sent: the person must use "Forgot password" on the sign-in page to set a password.'],
+      };
+    },
+  }),
+
+  defineWrite({
+    name: 'user_send_password_link',
+    title: 'Email a set-password link',
+    description: 'Email an existing account a one-time link to set or reset its password (e.g. the welcome email was missed). Changes nothing else.',
+    scope: 'users:write',
+    input: { email },
+    plan: async (ctx, args) => {
+      const found = await requireUser(ctx, args.email);
+      if (found.state.disabled) throw new ToolError(`${args.email} is disabled; re-enable it first.`);
+      return {
+        summary: `Email ${args.email} a link to set their password`,
+        ops: [],
+        followUp: { welcomeEmail: { email: args.email, name: found.state.displayName, isReset: true } },
       };
     },
   }),
@@ -163,7 +188,8 @@ export const userTools = [
     input: { email, ...accessInput },
     plan: async (ctx, args) => {
       const found = await requireUser(ctx, args.email);
-      const perms = await permissionsDoc(ctx);
+      const raw = await readDoc(ctx.db, 'config/page_permissions');
+      const perms = (raw || {}) as Record<string, any>;
       const current = accessFor(perms, args.email);
       const gaining = (args.pages || []).filter((p) => !current.pages.includes(p));
       if (gaining.some((p) => PHI_PAGES.includes(p)) || (args.forms || []).some((f) => !current.forms.includes(f)) || (args.regions || []).some((r) => !current.regions.includes(r))) {
@@ -171,7 +197,7 @@ export const userTools = [
       }
       return {
         summary: `Change access for ${args.email} (${found.state.role})`,
-        ops: [{ type: 'doc', path: 'config/page_permissions', before: perms as any, after: withAccess(perms, args.email, args) as any }],
+        ops: [{ type: 'doc', path: 'config/page_permissions', before: raw as any, after: withAccess(perms, args.email, args) as any }],
       };
     },
   }),
@@ -203,11 +229,12 @@ export const userTools = [
     plan: async (ctx, args) => {
       const found = await requireUser(ctx, args.email);
       if (found.uid === ctx.token.createdByUid) throw new ToolError('Refused: this is the account behind this MCP token.');
-      const perms = await permissionsDoc(ctx);
+      const raw = await readDoc(ctx.db, 'config/page_permissions');
+      const perms = (raw || {}) as Record<string, any>;
       return {
         summary: `Delete the account ${args.email} (${found.state.role})`,
         ops: [
-          { type: 'doc', path: 'config/page_permissions', before: perms as any, after: withAccess(perms, args.email, { pages: null, forms: null, regions: null, defaultView: null }) as any },
+          { type: 'doc', path: 'config/page_permissions', before: raw as any, after: withAccess(perms, args.email, { pages: null, forms: null, regions: null, defaultView: null }) as any },
           { type: 'auth-user', email: args.email, uid: found.uid, before: found.state, after: null },
         ],
         irreversible: 'Undo re-creates the login with the same email and role, but a new account id; the person must reset their password.',

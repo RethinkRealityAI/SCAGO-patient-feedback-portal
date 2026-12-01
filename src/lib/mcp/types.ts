@@ -9,6 +9,8 @@ export interface McpContext {
   auth: import('firebase-admin/auth').Auth;
   /** Shown as updatedBy on config documents, e.g. "mcp:Claude (dapo@…)". */
   actor: string;
+  /** The portal's public origin, for links in emails. */
+  origin: string;
 }
 
 interface BaseTool<S extends z.ZodRawShape> {

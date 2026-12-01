@@ -34,6 +34,10 @@ Whatever a tool returns goes to an AI model, so **no tool returns patient-level 
 3. The before/after of every change is stored in `mcp_changes`; `change_revert` undoes it (refused if the data has been edited since).
 4. Every call (reads, previews, applies, refusals, failed sign-ins) is written to `mcp_audit_log`.
 
+## Creating accounts
+
+`user_invite` creates the login, sets the role and page/form/region access, and (by default) has the portal email the person a one-time **set-password link** using the existing `SMTP_*` settings. The link is never returned to the MCP client, because it is a credential. `user_send_password_link` re-sends it. Admin and super-admin roles, and pages that show patient data, can only be given to approved email domains.
+
 ## Access
 
 - **claude.ai connector:** Settings → Connectors → Add custom connector → paste the endpoint. claude.ai registers itself (OAuth dynamic client registration) and sends you to `/admin/mcp/authorize`, where a signed-in super-admin ticks the permissions and lifetime, then approves. The connector gets an ordinary MCP token.
@@ -62,4 +66,4 @@ Whatever a tool returns goes to an AI model, so **no tool returns patient-level 
 
 Read: `whoami`, `portal_overview`, `forms_list`, `form_get`, `form_validate`, `form_routing_get`, `regions_get`, `users_list`, `user_get`, `settings_get`, `stats_submissions`, `stats_patients`, `stats_yep`, `audit_log`, `changes_list`.
 
-Write (preview → confirm): `form_create`, `form_update`, `form_delete`, `regions_set`, `region_mappings_update`, `region_access_policy_set`, `user_invite`, `user_set_role`, `user_set_access`, `user_set_disabled`, `user_delete`, `settings_update`, `form_update_routing`, `global_webhook_update`, `change_revert`.
+Write (preview → confirm): `form_create`, `form_update`, `form_delete`, `regions_set`, `region_mappings_update`, `region_access_policy_set`, `user_invite`, `user_send_password_link`, `user_set_role`, `user_set_access`, `user_set_disabled`, `user_delete`, `settings_update`, `form_update_routing`, `global_webhook_update`, `change_revert`.

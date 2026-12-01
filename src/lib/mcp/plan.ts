@@ -49,12 +49,14 @@ export interface Plan {
   warnings?: string[];
   /** Set when the change cannot be fully undone; shown in the preview. */
   irreversible?: string;
+  /** Something the portal sends after the change (or on its own). Covered by the confirmation code. */
+  followUp?: { welcomeEmail?: { email: string; name?: string | null; isReset?: boolean } };
 }
 
 // ---------- confirmation codes ----------
 
 export function planFingerprint(plan: Plan): string {
-  return createHash('sha256').update(stableStringify(plan.ops)).digest('hex');
+  return createHash('sha256').update(stableStringify(plan.followUp ? { ops: plan.ops, followUp: plan.followUp } : plan.ops)).digest('hex');
 }
 
 function sign(secret: string, parts: string[]): string {
@@ -157,7 +159,17 @@ export async function applyPlan(
 
   for (const op of plan.ops) if (op.type === 'doc') assertNotPhiPath(op.path);
 
-  // Login accounts first: these fail on things like an email already in use,
+  // Check every document before touching any login account, so a stale
+  // preview never leaves an account half-changed. (The transaction below
+  // checks them again.)
+  for (const op of plan.ops) {
+    if (op.type !== 'doc') continue;
+    if (stableStringify(await readDoc(db, op.path)) !== stableStringify(op.before)) {
+      throw new ConflictError(`${op.path} changed since the preview.`);
+    }
+  }
+
+  // Login accounts next: these fail on things like an email already in use,
   // and should stop the change before any document is written.
   for (const op of plan.ops) {
     if (op.type !== 'auth-user') continue;

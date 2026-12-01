@@ -73,7 +73,7 @@ process.env.MCP_ALLOWED_EMAIL_DOMAINS = 'sicklecellanemia.ca';
 async function connect(scopes: string[]) {
   const { createMcpServer } = await import('./server');
   const token: any = { id: 'tok1', name: 'Test', scopes, createdBy: 'dapo@sicklecellanemia.ca', createdByUid: 'u1', expiresAt: '2099-01-01', source: 'manual', hint: 'x' };
-  const server = createMcpServer({ token, db: fakeDb, auth: fakeAuth, actor: 'mcp:Test' }, {});
+  const server = createMcpServer({ token, db: fakeDb, auth: fakeAuth, actor: 'mcp:Test', origin: 'https://portal.test' }, {});
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(a);
   const client = new Client({ name: 'test', version: '1' });
@@ -168,6 +168,13 @@ describe('MCP server', () => {
     expect(outside.isError).toBe(true);
     const self = await call('user_set_role', { email: 'dapo@sicklecellanemia.ca', role: 'admin' });
     expect(self.isError).toBe(true);
+    const inv = await call('user_invite', { email: 'Hamilton@sicklecellanemia.ca', name: 'Danielle Forrest', role: 'participant', regions: ['Hamilton-Wentworth'], pages: ['patient-management'] });
+    expect(inv.body.alsoSends).toMatch(/hamilton@sicklecellanemia.ca/);
+    const created = await call('user_invite', { email: 'Hamilton@sicklecellanemia.ca', name: 'Danielle Forrest', role: 'participant', regions: ['Hamilton-Wentworth'], pages: ['patient-management'], confirm: inv.body.confirm });
+    expect(created.body.status).toBe('applied');
+    expect(created.body.email).toMatch(/NOT sent/); // no SMTP in tests
+    expect([...users.values()].find((u) => u.email === 'hamilton@sicklecellanemia.ca')?.customClaims).toEqual({ role: 'participant' });
+    expect(store.get('config/page_permissions').regionsByEmail['hamilton@sicklecellanemia.ca']).toEqual(['Hamilton-Wentworth']);
     const p = await call('user_set_disabled', { email: 'staff@sicklecellanemia.ca', disabled: true });
     const done = await call('user_set_disabled', { email: 'staff@sicklecellanemia.ca', disabled: true, confirm: p.body.confirm });
     expect(done.body.status).toBe('applied');
