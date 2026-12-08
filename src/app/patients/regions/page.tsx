@@ -51,6 +51,11 @@ export default function RegionReviewPage() {
     const certainCount = items.filter(i => i.suggestion.confidence === 'certain').length;
     const ready = useMemo(() => items.filter(i => choices[i.id]?.include && choices[i.id]?.region), [items, choices]);
     const set = (id: string, patch: Partial<Choice>) => setChoices(c => ({ ...c, [id]: { ...c[id], ...patch } }));
+    const allIncluded = items.length > 0 && items.every(i => choices[i.id]?.include);
+    const includeAll = (include: boolean) => setChoices(c => Object.fromEntries(items.map(i => [i.id, { ...c[i.id], include }])));
+    // One region for everyone ticked, e.g. after importing one coordinator's tracker.
+    // It never remembers cities: a bulk pick says nothing about where a city belongs.
+    const setRegionForTicked = (region: string) => setChoices(c => Object.fromEntries(items.map(i => [i.id, c[i.id]?.include ? { ...c[i.id], region, remember: false } : c[i.id]])));
 
     const autoAssign = async () => {
         setBusy('auto');
@@ -143,6 +148,19 @@ export default function RegionReviewPage() {
                             <p className="font-medium">Everyone has a region</p>
                         </div>
                     ) : (
+                        <>
+                        <div className="flex flex-wrap items-center gap-3 border-b bg-muted/40 px-4 py-3 text-sm">
+                            <label className="flex items-center gap-2">
+                                <Checkbox checked={allIncluded} onCheckedChange={v => includeAll(Boolean(v))} aria-label="Tick everyone" />
+                                Tick everyone
+                            </label>
+                            <span className="text-muted-foreground">Set everyone ticked to</span>
+                            <Select value="" onValueChange={setRegionForTicked}>
+                                <SelectTrigger className="h-8 w-48" aria-label="Set region for everyone ticked"><SelectValue placeholder="Choose region" /></SelectTrigger>
+                                <SelectContent>{regions.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}</SelectContent>
+                            </Select>
+                            <span className="text-muted-foreground">then check the list and save.</span>
+                        </div>
                         <ul className="divide-y">
                             {items.map(i => {
                                 const c = choices[i.id];
@@ -177,6 +195,7 @@ export default function RegionReviewPage() {
                                 );
                             })}
                         </ul>
+                        </>
                     )}
                 </CardContent>
             </Card>

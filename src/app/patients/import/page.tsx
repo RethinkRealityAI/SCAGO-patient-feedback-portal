@@ -120,6 +120,8 @@ export default function ImportPatientsPage() {
         return c;
     }, [actions]);
 
+    const unplacedNew = rows.filter(r => actions[r.rowNumber]?.action === 'create' && preview[r.rowNumber]?.region.confidence !== 'certain').length;
+
     const save = async () => {
         setBusy(true);
         const res = await commitImport(
@@ -258,6 +260,18 @@ export default function ImportPatientsPage() {
                             </Button>
                         </div>
                     </CardHeader>
+                    {workspace.isSuperAdmin && fileRegion === AUTO && unplacedNew > 0 && (
+                        <div className="mx-6 mb-4 flex flex-wrap items-center gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm dark:bg-amber-950/30">
+                            <span>{unplacedNew} new {unplacedNew === 1 ? 'person has' : 'people have'} no clear region and will wait in the review queue. If this file is one region&apos;s tracker, place them now:</span>
+                            <Select value={fileRegion} onValueChange={setFileRegion}>
+                                <SelectTrigger className="h-8 w-48 bg-background" aria-label="Region for new people in this file"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                    <SelectItem value={AUTO}>Leave for review</SelectItem>
+                                    {workspace.regions.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                                </SelectContent>
+                            </Select>
+                        </div>
+                    )}
                     <CardContent className="p-0">
                         {shown.length === 0 ? (
                             <p className="py-10 text-center text-sm text-muted-foreground">Every row looks good. Switch to &quot;All rows&quot; to see them.</p>
