@@ -3,6 +3,7 @@
  * functions shared by the import screen (preview) and the server (commit).
  */
 import { normalizeName, phoneDigits } from './name-utils';
+import { SUPPORT_TYPES } from '@/types/patient';
 
 export const IMPORT_FIELDS = [
     { key: 'fullName', label: 'Full name' },
@@ -11,14 +12,23 @@ export const IMPORT_FIELDS = [
     { key: 'dateOfBirth', label: 'Date of birth' },
     { key: 'email', label: 'Email' },
     { key: 'phone', label: 'Phone' },
+    { key: 'contact', label: 'Contact details (phone and/or email in one column)' },
     { key: 'address', label: 'Street address' },
     { key: 'city', label: 'City' },
     { key: 'postalCode', label: 'Postal code' },
     { key: 'hospital', label: 'Hospital' },
     { key: 'mrn', label: 'MRN' },
     { key: 'diagnosis', label: 'Diagnosis' },
-    { key: 'consent', label: 'Consent on file (yes/no)' },
-    { key: 'notes', label: 'Notes' },
+    { key: 'consent', label: 'Consent given (yes/no/pending)' },
+    { key: 'consentForm', label: 'Consent form completed (yes/no)' },
+    { key: 'referralSource', label: 'Referral source' },
+    { key: 'notes', label: 'Notes about the person' },
+    { key: 'interactionDate', label: 'Interaction date' },
+    { key: 'interactionNotes', label: 'Interaction / case notes' },
+    { key: 'supportCategory', label: 'Support category' },
+    { key: 'additionalSupport', label: 'Additional support' },
+    { key: 'followUpNeeded', label: 'Follow-up needed' },
+    { key: 'followUpDate', label: 'Follow-up date' },
     { key: 'guardianName', label: 'Parent / guardian name' },
     { key: 'guardianRelationship', label: 'Parent / guardian relationship' },
     { key: 'guardianPhone', label: 'Parent / guardian phone' },
@@ -36,14 +46,23 @@ const ALIASES: Record<ImportField, string[]> = {
     dateOfBirth: ['date of birth', 'dob', 'birth date', 'birthdate', 'birthday', 'd.o.b.'],
     email: ['email', 'e-mail', 'email address'],
     phone: ['phone', 'phone number', 'telephone', 'cell', 'mobile', 'contact number'],
+    contact: ['contact information', 'contact info', 'contact details', 'contact'],
     address: ['address', 'street address', 'street', 'address line 1'],
     city: ['city', 'town', 'municipality'],
     postalCode: ['postal code', 'postal', 'postcode', 'zip', 'postal/zip'],
     hospital: ['hospital', 'primary hospital', 'treating hospital', 'clinic', 'site'],
     mrn: ['mrn', 'medical record number', 'chart number', 'hospital id'],
     diagnosis: ['diagnosis', 'condition', 'genotype'],
-    consent: ['consent', 'consent on file', 'consent status', 'consented'],
-    notes: ['notes', 'comments', 'note'],
+    consent: ['consent', 'consent on file', 'consent status', 'consented', 'consent provided', 'consent given'],
+    consentForm: ['consent form completed', 'consent form', 'consent form signed', 'consent form on file'],
+    referralSource: ['referral source', 'referred by', 'referral', 'source of referral'],
+    notes: ['notes', 'comments', 'note', 'private / internal use', 'internal use', 'private notes', 'internal notes'],
+    interactionDate: ['date of interaction', 'interaction date', 'date of contact', 'contact date', 'visit date', 'date of visit'],
+    interactionNotes: ['brief notes / support provided', 'support provided', 'case notes', 'interaction notes', 'brief notes'],
+    supportCategory: ['support category', 'support type', 'type of support', 'support categories'],
+    additionalSupport: ['additional support', 'other support', 'additional supports'],
+    followUpNeeded: ['follow up needed', 'follow up required', 'needs follow up', 'follow up'],
+    followUpDate: ['follow up date', 'next follow up', 'next follow up date'],
     guardianName: ['guardian', 'guardian name', 'parent', 'parent name', 'caregiver', 'caregiver name', 'parent/guardian'],
     guardianRelationship: ['guardian relationship', 'relationship', 'relation', 'parent relationship'],
     guardianPhone: ['guardian phone', 'parent phone', 'caregiver phone'],
@@ -51,7 +70,7 @@ const ALIASES: Record<ImportField, string[]> = {
 };
 
 function clean(h: string): string {
-    return h.toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ').trim();
+    return String(h ?? '').toLowerCase().replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /** Best guess at which column holds each field. Each column is used once. */
@@ -63,7 +82,7 @@ export function guessMapping(headers: string[]): ColumnMapping {
         for (const field of Object.keys(ALIASES) as ImportField[]) {
             if (mapping[field]) continue;
             const hit = headers.find(h => {
-                if (used.has(h)) return false;
+                if (!h || used.has(h)) return false;
                 const c = clean(h);
                 return ALIASES[field].map(clean).some(a => (pass === 'exact' ? c === a : c.includes(a) && a.length > 3));
             });
@@ -136,6 +155,51 @@ export function parseImportDate(raw: unknown, order: DateOrder): string | null {
     return null;
 }
 
+export interface ImportInteraction {
+    /** "YYYY-MM-DD" */
+    date: string;
+    notes: string;
+    supportTypes: string[];
+    outcome?: string;
+    /** "YYYY-MM-DD" */
+    followUpDate?: string;
+}
+
+const SUPPORT_TYPE_WORDS: Array<[RegExp, string]> = [
+    [/psycho|counsel|emotional|mental/, 'Psychosocial support'],
+    [/system nav/, 'System navigation'],
+    [/resource nav/, 'Resource navigation'],
+    [/scago|info/, 'Info about SCAGO and services'],
+    [/advoca/, 'Advocacy support'],
+    [/employ|job|career/, 'Employment support'],
+    [/legal|immigra/, 'Immigration or legal support'],
+    [/financ|benefit|odsp|income/, 'Connection to financial supports/benefits'],
+    [/social prescri|food|housing|cloth/, 'Social prescribing (basic needs food, clothing, housing)'],
+];
+
+/** Map a tracker's support category ("Patient Advocacy") to the portal's support types. */
+export function supportTypeFromText(text: string | undefined): string | null {
+    const t = (text || '').trim().toLowerCase();
+    if (!t) return null;
+    const exact = SUPPORT_TYPES.find(s => s.toLowerCase() === t);
+    if (exact) return exact;
+    for (const [re, type] of SUPPORT_TYPE_WORDS) if (re.test(t)) return type;
+    return 'Other';
+}
+
+/** Pull a phone number and/or email out of one "contact details" cell. */
+export function splitContact(text: string): { phone?: string; email?: string; rest?: string } {
+    const t = (text || '').trim();
+    if (!t) return {};
+    const email = t.match(/[^\s@,;<>()]+@[^\s@,;<>()]+\.[^\s@,;<>()]+/)?.[0];
+    const withoutEmail = email ? t.replace(email, ' ') : t;
+    const phone = withoutEmail.match(/(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?:\s*(?:x|ext\.?)\s*\d+)?/i)?.[0]?.trim();
+    const rest = (phone ? withoutEmail.replace(phone, ' ') : withoutEmail).replace(/[\s,;/|]+/g, ' ').trim();
+    return { phone, email: email?.toLowerCase(), rest: rest || undefined };
+}
+
+const YES = /^(y|yes|true|1|on file|signed|obtained|completed|complete|done|x)\b/;
+
 export interface ImportRow {
     /** 1-based row number in the file (after the header). */
     rowNumber: number;
@@ -150,7 +214,11 @@ export interface ImportRow {
     mrn?: string;
     diagnosis?: string;
     consentOnFile?: boolean;
+    /** Free-text source, e.g. "Hospital Referral". Saved in the referral notes. */
+    referralSource?: string;
     notes?: string;
+    /** One logged interaction (case note) to add to the person's history. */
+    interaction?: ImportInteraction;
     guardian?: { fullName: string; relationship: string; phone?: string; email?: string };
     errors: string[];
     warnings: string[];
@@ -191,13 +259,28 @@ export function buildImportRow(row: Record<string, unknown>, rowNumber: number, 
     const dateOfBirth = parseImportDate(dobRaw as unknown, order) || undefined;
     if (dobRaw !== '' && dobRaw !== undefined && dobRaw !== null && !dateOfBirth) warnings.push(`Could not read date of birth "${String(dobRaw)}"`);
 
-    let email = cell(row, mapping, 'email').toLowerCase();
+    const contact = splitContact(cell(row, mapping, 'contact'));
+    let email = (cell(row, mapping, 'email') || contact.email || '').toLowerCase();
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { warnings.push(`Email "${email}" looks wrong, left out`); email = ''; }
-    const phone = cell(row, mapping, 'phone');
+    const phone = cell(row, mapping, 'phone') || contact.phone || '';
     if (phone && phoneDigits(phone).length < 7) warnings.push('Phone number looks short');
+    if (mapping.contact && cell(row, mapping, 'contact') && !contact.phone && !contact.email) warnings.push('No phone number or email found in the contact column');
 
     const consentText = cell(row, mapping, 'consent').toLowerCase();
-    const consentOnFile = consentText ? /^(y|yes|true|1|on file|signed|obtained|x)/.test(consentText) : undefined;
+    const formText = cell(row, mapping, 'consentForm').toLowerCase();
+    let consentOnFile: boolean | undefined;
+    if (mapping.consentForm && formText) {
+        consentOnFile = YES.test(formText);
+        if (!consentOnFile && YES.test(consentText)) warnings.push('Consent given but the form is not completed yet');
+    } else if (consentText) {
+        consentOnFile = YES.test(consentText);
+    }
+
+    const extraNotes: string[] = [];
+    const contactRest = contact.rest && contact.rest.replace(/\W/g, '').length > 2 ? contact.rest : '';
+    if (contactRest) extraNotes.push(`Contact details: ${cell(row, mapping, 'contact')}`);
+
+    const interaction = buildInteraction(row, mapping, order, warnings, extraNotes);
 
     const gName = normalizeName(cell(row, mapping, 'guardianName'));
     const guardian = gName ? {
@@ -220,9 +303,62 @@ export function buildImportRow(row: Record<string, unknown>, rowNumber: number, 
         mrn: cell(row, mapping, 'mrn') || undefined,
         diagnosis: cell(row, mapping, 'diagnosis') || undefined,
         consentOnFile,
-        notes: cell(row, mapping, 'notes') || undefined,
+        referralSource: cell(row, mapping, 'referralSource') || undefined,
+        notes: [cell(row, mapping, 'notes'), ...extraNotes].filter(Boolean).join('\n') || undefined,
+        interaction,
         guardian,
         errors,
         warnings,
     };
+}
+
+/**
+ * The interaction (case note) in a tracker row, if it has one. It needs a date;
+ * without one, the notes are kept on the person instead (see warnings).
+ */
+function buildInteraction(row: Record<string, unknown>, mapping: ColumnMapping, order: DateOrder, warnings: string[], personNotes: string[]): ImportInteraction | undefined {
+    const notes = cell(row, mapping, 'interactionNotes');
+    const category = cell(row, mapping, 'supportCategory');
+    const additional = cell(row, mapping, 'additionalSupport');
+    const needed = cell(row, mapping, 'followUpNeeded');
+    const followRaw = mapping.followUpDate ? row[mapping.followUpDate] : '';
+    const followText = followRaw === null || followRaw === undefined ? '' : String(followRaw).trim();
+    const dateRaw = mapping.interactionDate ? row[mapping.interactionDate] : '';
+    const hasContent = Boolean(notes || category || additional);
+    if (!hasContent && !dateRaw) return undefined;
+
+    const date = parseImportDate(dateRaw as unknown, order);
+    if (!date) {
+        if (hasContent) {
+            warnings.push(dateRaw ? `Could not read interaction date "${String(dateRaw)}"; the notes are kept on the person instead` : 'Interaction notes have no date; they are kept on the person instead');
+            const kept = [notes, category && `Support category: ${category}`, additional && `Additional support: ${additional}`, needed && `Follow-up needed: ${needed}`, followText && `Follow-up: ${followText}`].filter(Boolean);
+            personNotes.push(kept.join('\n'));
+        }
+        return undefined;
+    }
+
+    const supportTypes: string[] = [];
+    for (const part of [category, additional]) {
+        // "Additional support" is often a sentence; only a short label becomes a type.
+        if (!part || (part === additional && part.length > 40)) continue;
+        for (const piece of part.split(/[,;\n]+/)) {
+            const type = supportTypeFromText(piece);
+            if (type && !supportTypes.includes(type)) supportTypes.push(type);
+        }
+    }
+
+    const lines = [notes || (category ? `Support provided: ${category}` : 'Imported from tracker')];
+    if (category && notes && supportTypes.includes('Other')) lines.push(`Support category: ${category}`);
+    if (additional && (additional.length > 40 || supportTypeFromText(additional) === 'Other')) lines.push(`Additional support: ${additional}`);
+
+    const followUpDate = followText ? parseImportDate(followRaw as unknown, order) || undefined : undefined;
+    if (followText && !followUpDate) lines.push(`Follow-up: ${followText}`);
+    let outcome: string | undefined;
+    if (needed) {
+        if (/^(n|no|none|false|0)\b/i.test(needed)) outcome = 'No follow-up needed';
+        else if (/^(y|yes|true|1)\b/i.test(needed)) outcome = 'Follow-up needed';
+        else if (/^as needed\b/i.test(needed)) outcome = 'Follow-up as needed';
+        else { outcome = 'Follow-up needed'; lines.push(`Follow-up: ${needed}`); }
+    }
+    return { date, notes: lines.join('\n').slice(0, 5000), supportTypes, outcome, followUpDate };
 }
