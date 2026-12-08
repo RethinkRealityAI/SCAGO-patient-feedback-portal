@@ -1,14 +1,15 @@
 'use client';
 
-import { useState, FormEvent } from 'react';
+import { useEffect, useState, FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn, resetPassword, getUserRole } from '@/lib/firebase-auth';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import AuthShell from '@/components/auth/auth-shell';
+import { RESET_EMAIL_KEY } from '@/components/auth/auth-action-handler';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Lock, Mail, Loader2, AlertCircle, CheckCircle } from 'lucide-react';
+import { Lock, Mail, Loader2, AlertCircle, CheckCircle, KeyRound, MailCheck } from 'lucide-react';
 
 export default function LoginForm() {
   const router = useRouter();
@@ -18,7 +19,23 @@ export default function LoginForm() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
-  const [resetMode, setResetMode] = useState(false);
+  const [resetMode, setResetMode] = useState(searchParams.get('mode') === 'reset');
+  const [resetSentTo, setResetSentTo] = useState('');
+
+  // Arriving from the "Password updated" page: confirm it and prefill the email.
+  useEffect(() => {
+    if (searchParams.get('reset') !== 'success') return;
+    setSuccess('Your password has been updated. Sign in with your new password.');
+    try {
+      const saved = sessionStorage.getItem(RESET_EMAIL_KEY);
+      if (saved) {
+        setEmail(saved);
+        sessionStorage.removeItem(RESET_EMAIL_KEY);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [searchParams]);
   
   // Get the redirect URL from query parameters
   const redirectUrl = searchParams.get('redirect');
@@ -55,10 +72,7 @@ export default function LoginForm() {
       if (result.error) {
         setError(result.error);
       } else {
-        setSuccess('Password reset email sent! Check your inbox.');
-        setEmail('');
-        // Switch back to login mode after a delay
-        setTimeout(() => setResetMode(false), 3000);
+        setResetSentTo(email.trim());
       }
     } else {
       // Login flow
@@ -172,137 +186,165 @@ export default function LoginForm() {
     }
   };
 
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-primary/5 via-background to-background p-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="space-y-1 text-center">
-          <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-4">
-            <Lock className="h-6 w-6 text-primary" />
-          </div>
-          <CardTitle className="text-2xl font-bold">
-            {resetMode ? 'Reset Password' : 'SCAGO Portal'}
-          </CardTitle>
-          <CardDescription>
-            {resetMode 
-              ? 'Enter your email to receive a password reset link'
-              : 'Sign in to access your portal'
-            }
-          </CardDescription>
-        </CardHeader>
-        
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Error Alert */}
-            {error && (
-              <Alert variant="destructive">
-                <AlertCircle className="h-4 w-4" />
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
+  const switchMode = (toReset: boolean) => {
+    setResetMode(toReset);
+    setResetSentTo('');
+    setError('');
+    setSuccess('');
+    setPassword('');
+  };
 
-            {/* Success Alert */}
-            {success && (
-              <Alert className="border-green-500 text-green-700 bg-green-50">
-                <CheckCircle className="h-4 w-4" />
-                <AlertDescription>{success}</AlertDescription>
-              </Alert>
-            )}
-
-            {/* Email Field */}
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <div className="relative">
-                <Mail className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="email"
-                  type="email"
-                  placeholder="your-email@example.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="pl-10"
-                  required
-                  disabled={loading}
-                />
-              </div>
-            </div>
-
-            {/* Password Field (only in login mode) */}
-            {!resetMode && (
-              <div className="space-y-2">
-                <Label htmlFor="password">Password</Label>
-                <div className="relative">
-                  <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
-                  <Input
-                    id="password"
-                    type="password"
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="pl-10"
-                    required
-                    disabled={loading}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Submit Button */}
-            <Button
-              type="submit"
-              className="w-full"
-              disabled={loading}
+  if (resetMode && resetSentTo) {
+    return (
+      <AuthShell
+        title="Check your email"
+        icon={<MailCheck className="h-6 w-6" />}
+        description={
+          <>
+            If there&apos;s a SCAGO Portal account for <span className="font-medium text-stone-800">{resetSentTo}</span>, we&apos;ve
+            sent it a link to choose a new password.
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <ul className="space-y-1.5 rounded-lg border border-stone-200 bg-stone-50 px-4 py-3 text-sm text-stone-600">
+            <li>The email comes from <span className="font-medium text-stone-800">SCAGO Portal</span> and can take a few minutes.</li>
+            <li>Not there? Check your junk or spam folder.</li>
+            <li>The link works once, for 1 hour.</li>
+          </ul>
+          <Button className="h-11 w-full bg-[#C8262A] text-base hover:bg-[#a91f23]" onClick={() => switchMode(false)} type="button">
+            Back to sign in
+          </Button>
+          <p className="text-center text-sm text-stone-600">
+            Wrong address?{' '}
+            <button
+              type="button"
+              className="font-medium text-[#C8262A] underline-offset-2 hover:underline"
+              onClick={() => setResetSentTo('')}
             >
-              {loading ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {resetMode ? 'Sending...' : 'Signing in...'}
-                </>
-              ) : (
-                resetMode ? 'Send Reset Link' : 'Sign In'
-              )}
-            </Button>
+              Try again
+            </button>
+          </p>
+        </div>
+      </AuthShell>
+    );
+  }
 
-            {/* Toggle Reset Mode */}
-            <div className="text-center">
-              <Button
+  return (
+    <AuthShell
+      title={resetMode ? 'Forgot your password?' : 'Sign in'}
+      description={
+        resetMode
+          ? "Enter the email you use for the portal and we'll send you a link to choose a new password."
+          : 'Welcome back. Sign in to access your portal.'
+      }
+      icon={resetMode ? <KeyRound className="h-6 w-6" /> : <Lock className="h-6 w-6" />}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {success && (
+          <Alert className="border-green-200 bg-green-50 text-green-800">
+            <CheckCircle className="h-4 w-4 !text-green-700" />
+            <AlertDescription>{success}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className="space-y-2">
+          <Label htmlFor="email">Email</Label>
+          <div className="relative">
+            <Mail className="absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="h-11 pl-10"
+              required
+              disabled={loading}
+              autoFocus={resetMode}
+            />
+          </div>
+        </div>
+
+        {!resetMode && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="password">Password</Label>
+              <button
                 type="button"
-                variant="link"
-                className="text-sm text-muted-foreground hover:text-primary"
-                onClick={() => {
-                  setResetMode(!resetMode);
-                  setError('');
-                  setSuccess('');
-                  setPassword('');
-                }}
+                className="text-sm font-medium text-[#C8262A] underline-offset-2 hover:underline disabled:opacity-50"
+                onClick={() => switchMode(true)}
                 disabled={loading}
               >
-                {resetMode ? 'Back to login' : 'Forgot password?'}
-              </Button>
+                Forgot password?
+              </button>
             </div>
-          </form>
-
-          {/* Help Text */}
-          <div className="mt-6 text-center space-y-2">
-            <div className="pt-2">
-              <p className="text-sm text-muted-foreground">
-                Don't have an account?{' '}
-                <Button
-                  variant="link"
-                  onClick={() => router.push('/yep-register')}
-                  className="p-0 h-auto font-medium"
-                  type="button"
-                >
-                  Register here
-                </Button>
-              </p>
+            <div className="relative">
+              <Lock className="absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                id="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="h-11 pl-10"
+                required
+                disabled={loading}
+                autoFocus={Boolean(email) && !resetMode}
+              />
             </div>
-            <p className="text-xs text-muted-foreground pt-2 border-t">
-              Need help? Contact your program administrator
-            </p>
           </div>
-        </CardContent>
-      </Card>
-    </div>
+        )}
+
+        <Button type="submit" className="h-11 w-full bg-[#C8262A] text-base hover:bg-[#a91f23]" disabled={loading}>
+          {loading ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              {resetMode ? 'Sending…' : 'Signing in…'}
+            </>
+          ) : resetMode ? (
+            'Send reset link'
+          ) : (
+            'Sign in'
+          )}
+        </Button>
+
+        {resetMode && (
+          <p className="text-center text-sm">
+            <button
+              type="button"
+              className="text-stone-600 underline-offset-2 hover:text-[#C8262A] hover:underline"
+              onClick={() => switchMode(false)}
+              disabled={loading}
+            >
+              Back to sign in
+            </button>
+          </p>
+        )}
+      </form>
+
+      {!resetMode && (
+        <p className="mt-6 border-t border-stone-100 pt-5 text-center text-sm text-stone-600">
+          Don&apos;t have an account?{' '}
+          <Button
+            variant="link"
+            onClick={() => router.push('/yep-register')}
+            className="h-auto p-0 font-medium text-[#C8262A]"
+            type="button"
+          >
+            Register here
+          </Button>
+        </p>
+      )}
+    </AuthShell>
   );
 }
-

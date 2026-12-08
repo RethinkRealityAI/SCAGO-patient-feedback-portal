@@ -113,6 +113,22 @@ export async function signOut(): Promise<{ error?: string }> {
  * Send password reset email
  */
 export async function resetPassword(email: string): Promise<{ error?: string }> {
+  // Preferred path: the portal sends its own branded email (see
+  // /api/auth/password-reset). Fall back to Firebase's built-in email only
+  // when the site has no email set up or the send failed.
+  try {
+    const res = await fetch('/api/auth/password-reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.ok) return {};
+    if (!data?.fallback) return { error: data?.error || 'Failed to send reset email' };
+  } catch {
+    // Network or server error: fall through to Firebase's own email.
+  }
+
   try {
     await sendPasswordResetEmail(auth, email);
     return {};
@@ -125,8 +141,8 @@ export async function resetPassword(email: string): Promise<{ error?: string }> 
         errorMessage = 'Invalid email address';
         break;
       case 'auth/user-not-found':
-        errorMessage = 'No account found with this email';
-        break;
+        // Same answer as when an account exists: don't reveal who has one.
+        return {};
       default:
         errorMessage = authError.message;
     }

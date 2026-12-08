@@ -7,7 +7,7 @@ import Header from '@/components/header';
 import { AuthProvider } from '@/components/auth/auth-provider';
 
 // Hide navigation for public pages, login, unauthorized, setup-admin, dashboard, and profile pages
-const HIDDEN_NAV_PATHS = ['/survey', '/login', '/unauthorized', '/setup-admin'];
+const HIDDEN_NAV_PATHS = ['/survey', '/login', '/auth/action', '/unauthorized', '/setup-admin'];
 
 // Bare pages meant to be shown inside an iframe on another site.
 const EMBED_PATH = '/embed';

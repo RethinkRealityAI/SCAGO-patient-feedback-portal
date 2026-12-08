@@ -5,6 +5,7 @@ import { enforceAdminInAction } from '@/lib/server-auth';
 import { z } from 'zod';
 import { nanoid } from 'nanoid';
 import nodemailer from 'nodemailer';
+import { portalOrigin, toPortalActionLink } from '@/lib/auth/branded-email';
 
 const inviteSchema = z.object({
   email: z.string().email('Invalid email address'),
@@ -117,7 +118,9 @@ export async function sendYEPInvite(data: InviteData): Promise<InviteResult> {
       };
 
       // Generate the password reset link (this doesn't send email automatically)
-      const resetLink = await auth.generatePasswordResetLink(validated.email, actionCodeSettings);
+      const firebaseLink = await auth.generatePasswordResetLink(validated.email, actionCodeSettings);
+      // Send people to the portal's branded set-password page, then on to their profile.
+      const resetLink = toPortalActionLink(firebaseLink, portalOrigin(), { continuePath: '/profile?welcome=true' }) || firebaseLink;
       
       // Send custom email with the reset link
       await sendInviteEmail({
@@ -375,7 +378,8 @@ export async function resendYEPInvite(email: string): Promise<{ success: boolean
     };
 
     // Generate the reset link
-    const resetLink = await auth.generatePasswordResetLink(email, actionCodeSettings);
+    const firebaseLink = await auth.generatePasswordResetLink(email, actionCodeSettings);
+    const resetLink = toPortalActionLink(firebaseLink, portalOrigin(), { continuePath: '/profile' }) || firebaseLink;
 
     // Find the user's record to get name and role
     let name = 'User';
