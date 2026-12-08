@@ -2321,9 +2321,15 @@ export interface ImportDecision {
  * (or wait for an admin); a parent or guardian column becomes a linked
  * caregiver contact. "Update" only fills fields that are blank today.
  */
-export async function commitImport(decisions: ImportDecision[]): Promise<{ success: boolean; created: number; updated: number; skipped: number; batchId?: string; error?: string }> {
+export async function commitImport(
+    decisions: ImportDecision[],
+    options: { region?: string } = {}
+): Promise<{ success: boolean; created: number; updated: number; skipped: number; interactions?: number; batchId?: string; error?: string }> {
     try {
         const user = await getCurrentUser();
+        // A region for the whole file (e.g. one coordinator's tracker) is a super-admin choice,
+        // like picking a region by hand on the add form; resolveRegionFields enforces that.
+        const fileRegion = typeof options.region === 'string' ? options.region : undefined;
         if (decisions.length > MAX_IMPORT_ROWS) return { success: false, created: 0, updated: 0, skipped: 0, error: `Import up to ${MAX_IMPORT_ROWS} rows at a time.` };
         const firestore = getAdminFirestore();
         const ctx = await loadRegionContext(firestore);
@@ -2331,7 +2337,31 @@ export async function commitImport(decisions: ImportDecision[]): Promise<{ succe
         let created = 0;
         let updated = 0;
         let skipped = 0;
+        let interactions = 0;
         const touched: string[] = [];
+        const refreshAfter: string[] = [];
+        const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(`${v}T12:00:00`) : undefined);
+        /** The row's interaction as a stored document, or null when it has none. */
+        const interactionDoc = (r: ImportRow, patientId: string): Record<string, unknown> | null => {
+            const i = r.interaction;
+            const date = i ? day(i.date) : undefined;
+            const notes = i ? text(i.notes, 5000) : '';
+            if (!i || !date || !notes) return null;
+            const followUpDate = day(i.followUpDate);
+            return stripUndefined({
+                patientId,
+                date,
+                type: 'other',
+                category: 'Imported from tracker',
+                supportTypes: (Array.isArray(i.supportTypes) ? i.supportTypes : []).map(t => text(t, 120)).filter(Boolean).slice(0, 12),
+                notes,
+                outcome: text(i.outcome, 500),
+                followUpDate,
+                importBatchId: batchId,
+                createdBy: user.email,
+                createdAt: FieldValue.serverTimestamp(),
+            } as Record<string, unknown>);
+        };
         let batch = firestore.batch();
         let ops = 0;
         const flush = async () => { if (ops) { await batch.commit(); batch = firestore.batch(); ops = 0; } };
@@ -2358,10 +2388,17 @@ export async function commitImport(decisions: ImportDecision[]): Promise<{ succe
                 if (!existing.mrn && text(r.mrn)) patch.mrn = text(r.mrn, 60);
                 if (!existing.intakeCity && text(r.city)) patch.intakeCity = text(r.city, 80);
                 if (!existing.postalPrefix && postalPrefix(r.postalCode)) patch.postalPrefix = postalPrefix(r.postalCode);
+                if (!existing.referral && text(r.referralSource)) patch.referral = { notes: `Referral source: ${text(r.referralSource, 200)}` };
+                if (!existing.notes && text(r.notes)) patch.notes = text(r.notes, 2000);
                 batch.update(firestore.collection(PATIENTS_COLLECTION).doc(d.existingId), { ...patch, updatedAt: FieldValue.serverTimestamp(), updatedBy: user.email });
                 ops += 1; updated += 1; touched.push(d.existingId);
+                const doc = interactionDoc(r, d.existingId);
+                if (doc) {
+                    batch.set(firestore.collection(INTERACTIONS_COLLECTION).doc(), doc);
+                    ops += 1; interactions += 1; refreshAfter.push(d.existingId);
+                }
             } else {
-                const region = resolveRegionFields({ city: r.city, postalCode: r.postalCode, hospital: r.hospital, address: r.address }, ctx, user);
+                const region = resolveRegionFields({ city: r.city, postalCode: r.postalCode, hospital: r.hospital, address: r.address }, ctx, user, fileRegion);
                 const { suggestion: _s, ...regionFields } = region;
                 const ref = firestore.collection(PATIENTS_COLLECTION).doc();
                 const base = stripUndefined({
@@ -2379,6 +2416,7 @@ export async function commitImport(decisions: ImportDecision[]): Promise<{ succe
                     needs: [],
                     alerts: [],
                     notes: text(r.notes, 2000) || undefined,
+                    referral: text(r.referralSource) ? { notes: `Referral source: ${text(r.referralSource, 200)}` } : undefined,
                     intakeCity: text(r.city, 80) || undefined,
                     postalPrefix: postalPrefix(r.postalCode) || undefined,
                     ...regionFields,
@@ -2421,15 +2459,24 @@ export async function commitImport(decisions: ImportDecision[]): Promise<{ succe
                     if (!email && !text(r.phone)) base.contactInfo = { email: gEmail, phone: text(g.phone, 40), address };
                 }
                 if (rels.length) base.relationships = rels;
+                const doc = interactionDoc(r, ref.id);
+                if (doc) {
+                    base.lastInteraction = { date: doc.date, type: doc.type, summary: String(doc.notes).substring(0, 100) };
+                    if (doc.followUpDate) base.nextFollowUpDate = doc.followUpDate;
+                    batch.set(firestore.collection(INTERACTIONS_COLLECTION).doc(), doc);
+                    ops += 1; interactions += 1;
+                }
                 batch.set(ref, base);
                 ops += 1; created += 1; touched.push(ref.id);
             }
             if (ops >= 400) await flush();
         }
         await flush();
-        await logPatientAudit(user, 'patient.import', { patientIds: touched.slice(0, 500), count: touched.length, meta: { batchId, created, updated, skipped } });
+        // Existing people may already have newer interactions; recompute their summary.
+        for (const id of [...new Set(refreshAfter)]) await refreshLastInteraction(firestore, id);
+        await logPatientAudit(user, 'patient.import', { patientIds: touched.slice(0, 500), count: touched.length, meta: { batchId, created, updated, skipped, interactions, ...(fileRegion && user.isSuperAdmin ? { region: fileRegion } : {}) } });
         revalidatePath('/patients');
-        return { success: true, created, updated, skipped, batchId };
+        return { success: true, created, updated, skipped, interactions, batchId };
     } catch (error) {
         return { success: false, created: 0, updated: 0, skipped: 0, error: error instanceof Error ? error.message : 'Import failed' };
     }

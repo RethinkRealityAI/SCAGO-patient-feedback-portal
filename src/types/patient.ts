@@ -49,6 +49,8 @@ export const SUPPORT_TYPES = [
     'Immigration or legal support',
     'Connection to financial supports/benefits',
     'Social prescribing (basic needs food, clothing, housing)',
+    'System navigation',
+    'Resource navigation',
     'Other'
 ] as const;
 

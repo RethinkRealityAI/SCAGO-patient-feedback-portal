@@ -3,7 +3,7 @@
 import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import Papa from 'papaparse';
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, Loader2, Upload, Users } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, FileSpreadsheet, Loader2, MessageSquareText, Upload, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
@@ -15,10 +15,12 @@ import {
     IMPORT_FIELDS, buildImportRow, detectDateOrder, guessMapping, type ColumnMapping, type DateOrder, type ImportField, type ImportRow,
 } from '@/lib/patients/import';
 import { cn } from '@/lib/utils';
+import { usePatientWorkspace } from '@/components/patients/use-workspace';
 
 type Step = 'upload' | 'map' | 'review' | 'done';
 type Action = ImportDecision['action'];
 const NONE = '__none__';
+const AUTO = '__auto__';
 const STEPS: Array<{ key: Step; label: string }> = [
     { key: 'upload', label: 'Upload' }, { key: 'map', label: 'Match columns' }, { key: 'review', label: 'Review' }, { key: 'done', label: 'Done' },
 ];
@@ -29,7 +31,8 @@ async function readFile(file: File): Promise<{ headers: string[]; rows: Record<s
         const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false });
         const sheet = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true });
-        const headers = (XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 })[0] || []).map(String);
+        // Array.from fills the holes an empty header cell leaves (map() would skip them).
+        const headers = Array.from(XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1 })[0] || [], v => (v === null || v === undefined ? '' : String(v)));
         return { headers, rows };
     }
     return new Promise((resolve, reject) => {
@@ -44,6 +47,8 @@ async function readFile(file: File): Promise<{ headers: string[]; rows: Record<s
 
 export default function ImportPatientsPage() {
     const { toast } = useToast();
+    const workspace = usePatientWorkspace();
+    const [fileRegion, setFileRegion] = useState<string>(AUTO);
     const inputRef = useRef<HTMLInputElement>(null);
     const [step, setStep] = useState<Step>('upload');
     const [fileName, setFileName] = useState('');
@@ -56,7 +61,7 @@ export default function ImportPatientsPage() {
     const [preview, setPreview] = useState<Record<number, ImportPreviewRow>>({});
     const [actions, setActions] = useState<Record<number, { action: Action; existingId?: string }>>({});
     const [busy, setBusy] = useState(false);
-    const [result, setResult] = useState<{ created: number; updated: number; skipped: number } | null>(null);
+    const [result, setResult] = useState<{ created: number; updated: number; skipped: number; interactions: number } | null>(null);
     const [filter, setFilter] = useState<'all' | 'attention'>('attention');
 
     const onFile = async (file: File | undefined) => {
@@ -70,8 +75,9 @@ export default function ImportPatientsPage() {
             setRaw(parsed.rows);
             const m = guessMapping(parsed.headers);
             setMapping(m);
-            if (m.dateOfBirth) {
-                const det = detectDateOrder(parsed.rows.slice(0, 500).map(r => String(r[m.dateOfBirth as string] ?? '')));
+            const dateCol = m.dateOfBirth || m.interactionDate;
+            if (dateCol) {
+                const det = detectDateOrder(parsed.rows.slice(0, 500).map(r => String(r[dateCol as string] ?? '')));
                 setDateOrder(det.order);
                 setDateAmbiguous(det.ambiguous);
             }
@@ -104,7 +110,8 @@ export default function ImportPatientsPage() {
 
     const needsAttention = (r: ImportRow) => {
         const p = preview[r.rowNumber];
-        return r.errors.length > 0 || r.warnings.length > 0 || Boolean(p?.duplicates.length) || Boolean(p?.sameAsRow) || p?.region.confidence !== 'certain';
+        const regionSet = p?.region.confidence === 'certain' || (workspace.isSuperAdmin && fileRegion !== AUTO);
+        return r.errors.length > 0 || r.warnings.length > 0 || Boolean(p?.duplicates.length) || Boolean(p?.sameAsRow) || !regionSet;
     };
     const shown = useMemo(() => (filter === 'attention' ? rows.filter(needsAttention) : rows), [rows, filter, preview]); // eslint-disable-line react-hooks/exhaustive-deps
     const counts = useMemo(() => {
@@ -115,10 +122,13 @@ export default function ImportPatientsPage() {
 
     const save = async () => {
         setBusy(true);
-        const res = await commitImport(rows.map(r => ({ row: r, action: actions[r.rowNumber]?.action || 'skip', existingId: actions[r.rowNumber]?.existingId })));
+        const res = await commitImport(
+            rows.map(r => ({ row: r, action: actions[r.rowNumber]?.action || 'skip', existingId: actions[r.rowNumber]?.existingId })),
+            { region: workspace.isSuperAdmin && fileRegion !== AUTO ? fileRegion : undefined }
+        );
         setBusy(false);
         if (!res.success) { toast({ title: 'Import failed', description: res.error, variant: 'destructive' }); return; }
-        setResult({ created: res.created, updated: res.updated, skipped: res.skipped });
+        setResult({ created: res.created, updated: res.updated, skipped: res.skipped, interactions: res.interactions || 0 });
         setStep('done');
     };
 
@@ -183,7 +193,7 @@ export default function ImportPatientsPage() {
                                 </div>
                             ))}
                         </div>
-                        {mapping.dateOfBirth && (
+                        {(mapping.dateOfBirth || mapping.interactionDate) && (
                             <div className={cn('flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm', dateAmbiguous && 'border-amber-300 bg-amber-50 dark:bg-amber-950/40')}>
                                 {dateAmbiguous && <AlertTriangle className="h-4 w-4 text-amber-600" />}
                                 <span>Dates in this file are written</span>
@@ -195,8 +205,27 @@ export default function ImportPatientsPage() {
                                         <SelectItem value="ymd">Year-Month-Day (2010-05-01)</SelectItem>
                                     </SelectContent>
                                 </Select>
-                                <span className="text-muted-foreground">Example from the file: {String(raw.find(r => r[mapping.dateOfBirth as string])?.[mapping.dateOfBirth as string] ?? '—')}</span>
+                                <span className="text-muted-foreground">Example from the file: {(() => { const col = (mapping.dateOfBirth || mapping.interactionDate) as string; const v = raw.find(r => r[col])?.[col]; return typeof v === 'number' ? 'a spreadsheet date (read automatically)' : String(v ?? '—'); })()}</span>
                             </div>
+                        )}
+                        {workspace.isSuperAdmin && (
+                            <div className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm">
+                                <span>Region for new people in this file</span>
+                                <Select value={fileRegion} onValueChange={setFileRegion}>
+                                    <SelectTrigger className="h-8 w-64" aria-label="Region for new people in this file"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value={AUTO}>Work it out from each person&apos;s city</SelectItem>
+                                        {workspace.regions.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
+                                    </SelectContent>
+                                </Select>
+                                <span className="text-muted-foreground">Use this for one coordinator&apos;s tracker, so everyone lands in their region instead of the review queue.</span>
+                            </div>
+                        )}
+                        {(mapping.interactionNotes || mapping.interactionDate) && (
+                            <p className="flex items-start gap-2 rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
+                                <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0" />
+                                Rows with an interaction date are also logged as an interaction in the person&apos;s history, with the notes, support category and follow-up.
+                            </p>
                         )}
                         <div className="flex justify-between gap-2 border-t pt-4">
                             <Button variant="ghost" onClick={() => setStep('upload')}>Choose another file</Button>
@@ -245,6 +274,7 @@ export default function ImportPatientsPage() {
                                                 <div className="font-medium">{r.fullName || <span className="text-destructive">No name</span>}</div>
                                                 <div className="text-xs text-muted-foreground">{[r.dateOfBirth, r.hospital, r.city].filter(Boolean).join(' · ') || 'No other details'}</div>
                                                 {r.guardian && <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><Users className="h-3 w-3" />{r.guardian.fullName} will be linked as {r.guardian.relationship.replace('_', ' ')}</div>}
+                                                {r.interaction && <div className="mt-1 flex items-center gap-1 text-xs text-muted-foreground"><MessageSquareText className="h-3 w-3" />Interaction on {r.interaction.date}{r.interaction.supportTypes.length ? ` · ${r.interaction.supportTypes.join(', ')}` : ''}</div>}
                                             </div>
                                             <div className="space-y-1 text-xs">
                                                 {r.errors.map(e => <p key={e} className="text-destructive">{e}</p>)}
@@ -259,7 +289,7 @@ export default function ImportPatientsPage() {
                                                 ))}
                                                 {p && (
                                                     <p className="text-muted-foreground">
-                                                        Region: {p.region.confidence === 'certain' ? <span className="text-foreground">{p.region.region}</span> : <span className="text-amber-700 dark:text-amber-300">admin will confirm{p.region.confidence === 'likely' ? ` (likely ${p.region.region})` : ''}</span>}
+                                                        Region: {workspace.isSuperAdmin && fileRegion !== AUTO && a?.action === 'create' ? <span className="text-foreground">{fileRegion}</span> : p.region.confidence === 'certain' ? <span className="text-foreground">{p.region.region}</span> : <span className="text-amber-700 dark:text-amber-300">admin will confirm{p.region.confidence === 'likely' ? ` (likely ${p.region.region})` : ''}</span>}
                                                     </p>
                                                 )}
                                             </div>
@@ -288,7 +318,7 @@ export default function ImportPatientsPage() {
                     <CardContent className="flex flex-col items-center gap-3 py-12 text-center">
                         <CheckCircle2 className="h-10 w-10 text-emerald-600" />
                         <p className="text-lg font-medium">Import finished</p>
-                        <p className="text-sm text-muted-foreground">{result.created} added, {result.updated} filled in, {result.skipped} skipped. Anyone without a clear region is waiting for an administrator to confirm it.</p>
+                        <p className="text-sm text-muted-foreground">{result.created} added, {result.updated} filled in, {result.skipped} skipped{result.interactions ? `, ${result.interactions} interactions logged` : ''}. Anyone without a clear region is waiting for an administrator to confirm it.</p>
                         <p className="text-xs text-muted-foreground">You can delete {fileName} from your computer now if you no longer need it.</p>
                         <div className="flex gap-2">
                             <Button variant="outline" onClick={() => { setStep('upload'); setRows([]); setRaw([]); setResult(null); }}>Import another file</Button>
