@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { PatientList, type QuickView } from '@/components/patients/PatientList';
 import { PatientStats } from '@/components/patients/PatientStats';
+import { PatientOverview } from '@/components/patients/PatientOverview';
 import { PatientTutorialModal } from '@/components/patients/patient-tutorial-modal';
 import { usePatientWorkspace } from '@/components/patients/use-workspace';
 import { getAllPatients } from '@/app/patients/actions';
@@ -60,16 +61,28 @@ export default function PatientsPage() {
                 </div>
             </div>
 
-            <PatientStats patients={patients} loading={loading} active={quickView} onSelect={setQuickView} />
-
-            <PatientList
+            <PatientOverview
                 patients={patients}
                 loading={loading}
-                quickView={quickView}
-                onQuickViewChange={setQuickView}
-                onChanged={load}
-                regions={workspace.regions}
+                onShowMissingConsent={() => {
+                    setQuickView('missing_consent');
+                    document.getElementById('patient-directory')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
             />
+
+            <div id="patient-directory" className="scroll-mt-20 space-y-4">
+                <h2 className="text-lg font-semibold tracking-tight">Directory</h2>
+                <PatientStats patients={patients} loading={loading} active={quickView} onSelect={setQuickView} />
+
+                <PatientList
+                    patients={patients}
+                    loading={loading}
+                    quickView={quickView}
+                    onQuickViewChange={setQuickView}
+                    onChanged={load}
+                    regions={workspace.regions}
+                />
+            </div>
         </div>
     );
 }
