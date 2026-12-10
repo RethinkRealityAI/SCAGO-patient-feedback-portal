@@ -38,6 +38,7 @@ import { suggestRegion, postalPrefix, slugify, type RegionContext, type RegionSu
 import { toCsv } from '@/lib/patients/csv';
 import { isPlaceholderDob, toDateInput } from '@/lib/patients/dates';
 import type { ImportRow } from '@/lib/patients/import';
+import type { ActivityPoint } from '@/lib/patients/overview';
 import { buildReport, reportColumnLabel, REPORT_COLUMNS, type ReportFilters, type ReportResult } from '@/lib/patients/report';
 import { generatePatientReportPdf } from '@/lib/patients/report-pdf';
 import { normalizeName, nameSimilarity, findDuplicates, splitName, type DuplicateMatch } from '@/lib/patients/name-utils';
@@ -409,6 +410,39 @@ export async function getAllPatients(): Promise<{ success: boolean; data: Patien
     } catch (error) {
         console.error('Error fetching patients:', error instanceof Error ? error.message : error);
         return { success: false, data: [], error: error instanceof Error ? error.message : 'Failed to fetch patients' };
+    }
+}
+
+/**
+ * Interactions from the last two years for the Patients overview, reduced to
+ * date, person, type and support given (no notes). Limited to the people this
+ * viewer may see, so a regional coordinator's charts cover only their region.
+ */
+export async function getPatientActivity(): Promise<{ success: boolean; data: ActivityPoint[]; error?: string }> {
+    try {
+        const user = await getCurrentUser();
+        const patients = await loadAccessiblePatients(user);
+        const ids = new Set(patients.map(p => p.id as string));
+        const since = new Date();
+        since.setDate(since.getDate() - 731);
+        const snap = await getAdminFirestore().collection(INTERACTIONS_COLLECTION).where('date', '>=', since).get();
+        const data: ActivityPoint[] = [];
+        for (const doc of snap.docs) {
+            const d = convertDates(doc.data());
+            if (!ids.has(d.patientId)) continue;
+            const date = toDateInput(d.date);
+            if (!date) continue;
+            data.push({
+                date,
+                patientId: d.patientId,
+                type: typeof d.type === 'string' ? d.type : 'other',
+                supportTypes: Array.isArray(d.supportTypes) ? d.supportTypes.filter((s: unknown): s is string => typeof s === 'string') : [],
+            });
+        }
+        return { success: true, data };
+    } catch (error) {
+        console.error('Error loading patient activity:', error instanceof Error ? error.message : error);
+        return { success: false, data: [], error: error instanceof Error ? error.message : 'Failed to load activity' };
     }
 }
 
