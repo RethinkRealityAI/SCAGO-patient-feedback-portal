@@ -8,11 +8,11 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronRight, Clock, Download, Loader, RefreshCw, Repeat2 } from 'lucide-react'
 import { MarkdownReport } from '@/components/markdown-report'
 import { FeedbackSubmission } from '../types'
-import { analyzeFeedbackForSurvey, getViewerScopedSubmissions } from '../actions'
+import { analyzeFeedbackForSurvey, getViewerScopedSubmissions, setSubmissionReviewedForViewer } from '../actions'
 import { DashboardWidgets, type DashboardWidget } from '@/components/dashboard-widgets'
 import { useAuth } from '@/hooks/use-auth'
 import { useToast } from '@/hooks/use-toast'
-import { getSurveyClient, updateSubmissionReviewStatus } from '@/lib/client-actions'
+import { getSurveyClient } from '@/lib/client-actions'
 import { isReviewedFromState } from '@/lib/review-utils'
 import {
   buildSurveySchema,
@@ -275,7 +275,8 @@ export default function SurveyDashboardClient({ surveyId }: { surveyId: string }
       setReviewOverrides(prev => ({ ...prev, [submission.id]: newState }))
       setPendingReviews(prev => new Set(prev).add(submission.id))
 
-      const result = await updateSubmissionReviewStatus(submission.id, resolvedSurveyId, newState)
+      // Server-side so regional contacts (no direct write access) can mark their own region's submissions too.
+      const result = await setSubmissionReviewedForViewer(resolvedSurveyId, submission.id, newState)
 
       setPendingReviews(prev => {
         const next = new Set(prev)

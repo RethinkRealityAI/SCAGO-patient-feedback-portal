@@ -539,6 +539,48 @@ export async function getViewerScopedSubmissions(surveyId: string): Promise<Feed
   }
 }
 
+/**
+ * Mark a submission as reviewed (e.g. "Followed up") or not, for anyone who can
+ * see it on their dashboard. Regional contacts can't write a routed form's
+ * submissions directly (Firestore rules deny them), so this checks the viewer
+ * may see the submission, then writes with the admin SDK.
+ */
+export async function setSubmissionReviewedForViewer(
+  surveyId: string,
+  submissionId: string,
+  reviewed: boolean
+): Promise<{ error?: string }> {
+  noStore();
+  try {
+    const { enforcePagePermission } = await getServerAuth();
+    await enforcePagePermission('forms-dashboard');
+    if (!surveyId?.trim() || !submissionId?.trim()) return { error: 'Missing required IDs' };
+    const { fetchSubmissionsForSurveyAdmin } = await getSubmissionUtils();
+    const { submissions } = await scopeToViewer(await fetchSubmissionsForSurveyAdmin(surveyId));
+    if (!submissions.some(s => s.id === submissionId)) {
+      return { error: 'You do not have access to this submission.' };
+    }
+    const { getAdminFirestore } = await import('@/lib/firebase-admin');
+    const { FieldValue } = await import('firebase-admin/firestore');
+    const firestore = getAdminFirestore();
+    // Normal location first; older hospital-portal responses live in `feedback`.
+    let ref = firestore.collection('surveys').doc(surveyId).collection('submissions').doc(submissionId);
+    if (!(await ref.get()).exists) {
+      const legacy = firestore.collection('feedback').doc(submissionId);
+      if (!(await legacy.get()).exists) return { error: 'Submission not found.' };
+      ref = legacy;
+    }
+    await ref.update(reviewed
+      ? { reviewed: true, reviewedAt: new Date() }
+      : { reviewed: false, reviewedAt: FieldValue.delete() });
+    return {};
+  } catch (e) {
+    if (isRedirectError(e)) throw e;
+    console.error('[setSubmissionReviewedForViewer] Failed:', e);
+    return { error: 'Could not save. Please refresh and try again.' };
+  }
+}
+
 export async function getSubmissionsForSurvey(surveyId: string): Promise<FeedbackSubmission[] | { error: string }> {
   noStore();
   try {
