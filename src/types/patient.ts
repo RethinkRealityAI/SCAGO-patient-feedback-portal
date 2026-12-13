@@ -30,6 +30,7 @@ export const CONSENT_STATUSES = ['on_file', 'not_obtained', 'withdrawn', 'expire
 export const CASE_STATUSES = ['active', 'inactive', 'closed', 'deceased'] as const;
 export const INTERACTION_TYPES = [
     'phone_call',
+    'email',
     'follow_up',
     'event_support',
     'crisis_support',

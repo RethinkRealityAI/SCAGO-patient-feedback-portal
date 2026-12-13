@@ -60,7 +60,7 @@ export const STATUS_LABELS: Record<string, string> = {
 };
 
 export const INTERACTION_LABELS: Record<string, string> = {
-    phone_call: 'Phone call', follow_up: 'Follow-up', event_support: 'Event support', crisis_support: 'Crisis support',
+    phone_call: 'Phone call', email: 'Email', follow_up: 'Follow-up', event_support: 'Event support', crisis_support: 'Crisis support',
     er_visit: 'ER visit', inpatient_support: 'Inpatient support', outpatient_support: 'Outpatient support',
     admission_support: 'Admission support', routine_clinic_visit: 'Routine clinic visit', other: 'Other',
 };
